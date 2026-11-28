@@ -147,9 +147,11 @@ export function StickyNote({
     <div>
       <button
         type="button"
-        onClick={() => onOpenChange(!open)}
+        // opens only: hiding is the box's own button, Escape or the toolbar, so
+        // a click on the chip never makes an open note vanish
+        onClick={() => (open ? fieldRef.current?.focus() : onOpenChange(true))}
         aria-expanded={open}
-        title={open ? "Hide your note" : "Open your note"}
+        title={open ? "Your note" : "Open your note"}
         style={{
           ...surface,
           display: "flex",
