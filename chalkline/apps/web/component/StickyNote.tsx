@@ -1,12 +1,12 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { Gochi_Hand } from "next/font/google";
+import { Kalam } from "next/font/google";
 import { Minus, StickyNote as NoteIcon } from "lucide-react";
 import { getNote, saveNote } from "@/draw/http";
 import type { Palette } from "@/draw/theme";
 
 /** the note's own handwriting, used nowhere else, so a note never reads as board text */
-const noteHand = Gochi_Hand({ weight: "400", subsets: ["latin"], display: "swap" });
+const noteHand = Kalam({ weight: "400", subsets: ["latin"], display: "swap" });
 
 /** the same cap as MAX_NOTE_LENGTH in @repo/common/types, which the server enforces */
 const MAX_LENGTH = 2000;
@@ -147,9 +147,11 @@ export function StickyNote({
     <div>
       <button
         type="button"
-        onClick={() => onOpenChange(!open)}
+        // opens only: hiding is the box's own button, Escape or the toolbar, so
+        // a click on the chip never makes an open note vanish
+        onClick={() => (open ? fieldRef.current?.focus() : onOpenChange(true))}
         aria-expanded={open}
-        title={open ? "Hide your note" : "Open your note"}
+        title={open ? "Your note" : "Open your note"}
         style={{
           ...surface,
           display: "flex",
