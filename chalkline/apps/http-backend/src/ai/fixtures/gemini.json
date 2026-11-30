@@ -1,0 +1,21 @@
+{
+  "text": {
+    "candidates": [{ "content": { "role": "model", "parts": [{ "text": "ready" }] }, "finishReason": "STOP" }],
+    "usageMetadata": { "promptTokenCount": 12, "candidatesTokenCount": 1, "totalTokenCount": 13 }
+  },
+  "tools": {
+    "candidates": [
+      {
+        "content": {
+          "role": "model",
+          "parts": [
+            { "functionCall": { "name": "add_rect", "args": { "x": 0, "y": 0, "width": 160, "height": 80, "color": "blue" } } },
+            { "functionCall": { "name": "add_text", "args": { "x": 52, "y": 28, "text": "Client", "color": "ink" } } }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": { "promptTokenCount": 210, "candidatesTokenCount": 64, "totalTokenCount": 274 }
+  }
+}

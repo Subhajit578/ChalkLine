@@ -1,0 +1,22 @@
+{
+  "text": {
+    "id": "msg_fixture",
+    "type": "message",
+    "role": "assistant",
+    "content": [{ "type": "text", "text": "ready" }],
+    "stop_reason": "end_turn",
+    "usage": { "input_tokens": 12, "output_tokens": 1 }
+  },
+  "tools": {
+    "id": "msg_fixture",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      { "type": "text", "text": "Drawing it now." },
+      { "type": "tool_use", "id": "toolu_1", "name": "add_rect", "input": { "x": 0, "y": 0, "width": 160, "height": 80, "color": "blue" } },
+      { "type": "tool_use", "id": "toolu_2", "name": "add_text", "input": { "x": 52, "y": 28, "text": "Client", "color": "ink" } }
+    ],
+    "stop_reason": "tool_use",
+    "usage": { "input_tokens": 210, "output_tokens": 64 }
+  }
+}

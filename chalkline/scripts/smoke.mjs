@@ -226,6 +226,121 @@ async function main() {
       show(stored)
     );
 
+    /* ── AI generations (dev endpoint) ──────────────────────────────── */
+    const guestC = await api("POST", "/guest");
+    tokens.push(guestC.data.token);
+    r = await api("POST", "/ai/dev-generation", { token: guestC.data.token, body: { roomId } });
+    check("ai: no ticket for a board you are not on", r.status === 404, show(r));
+    r = await api("POST", "/ai/dev-generation", { token: B, body: { roomId } });
+    check("ai: a member with no key is asked to add one", r.status === 400 && /Add an AI key/.test(r.data?.message), show(r));
+    const MOCK_KEY = "mock-valid-key-for-development";
+    const aiKey = (await api("POST", "/ai/keys", { token: A, body: { provider: "mock", label: "Mock", apiKey: MOCK_KEY } })).data?.key;
+    r = await api("POST", "/ai/dev-generation", { token: A, body: { roomId } });
+    check("ai: a key with no model chosen is a clear 400", r.status === 400 && /Choose a model/.test(r.data?.message), show(r));
+    await api("PATCH", `/ai/keys/${aiKey?.id}`, { token: A, body: { defaultModel: "mock-small" } });
+    r = await api("POST", "/ai/dev-generation", { token: A, body: { roomId } });
+    check("ai: a model that ignores tools draws nothing, and says so", r.status === 422, show(r));
+    await api("PATCH", `/ai/keys/${aiKey?.id}`, { token: A, body: { defaultModel: "mock-large" } });
+    r = await api("POST", "/ai/dev-generation", { token: A, body: { roomId } });
+    const gen = r.data;
+    check(
+      "ai: key → factory → validated tool calls → shapes and a ticket",
+      r.status === 200 && gen?.shapes?.length === 5 && typeof gen?.ticket === "string" && gen.usage?.output > 0,
+      show(r)
+    );
+    r = await api("GET", "/rooms", { token: gen.ticket });
+    check("ai: a ticket does not work as a session token", r.status === 401, show(r));
+
+    let seq = 100;
+    for (const { id, type, data } of gen.shapes) {
+      a.send({ type: "shape", roomId, id, shape: { type, data }, ticket: gen.ticket, seq: ++seq });
+      await a.next((m) => m.type === "ack" && m.seq === seq);
+    }
+    r = await b.next((m) => m.type === "shape" && m.id === gen.shapes[0].id);
+    check("ai: the shape reaches others as an ordinary shape, no ticket", r !== null && !("ticket" in r), show(r));
+
+    const people = async () => (await api("GET", `/people/${roomId}`, { token: A })).data?.people ?? [];
+    const aiOf = (list) => list.find((p) => p.username === "ChalkLine AI");
+    let list = await people();
+    check("ai: ChalkLine AI is listed as a contributor", aiOf(list)?.shapes === gen.shapes.length, show(list));
+    const shapesOfB = (list) => list.find((p) => p.username === guestB.data.username)?.shapes;
+
+    // B replays A's ticket for an id of a fresh generation: stored, but as B's own
+    const other = (await api("POST", "/ai/dev-generation", { token: A, body: { roomId } })).data;
+    b.send({ type: "shape", roomId, id: other.shapes[0].id, shape: rect, ticket: gen.ticket, seq: 200 });
+    await b.next((m) => m.type === "ack" && m.seq === 200);
+    b.send({ type: "shape", roomId, id: other.shapes[1].id, shape: rect, ticket: other.ticket, seq: 201 });
+    await b.next((m) => m.type === "ack" && m.seq === 201);
+    list = await people();
+    check(
+      "ai: someone else's ticket, or a ticket for other ids, credits the sender",
+      aiOf(list)?.shapes === gen.shapes.length && shapesOfB(list) === 2,
+      show(list)
+    );
+
+    // undo: what Game.undoLastGeneration sends
+    a.send({ type: "delete_shapes", roomId, ids: gen.shapes.map((s) => s.id), seq: 300 });
+    await a.next((m) => m.type === "ack" && m.seq === 300);
+    list = await people();
+    check("ai: once its shapes are undone, ChalkLine AI leaves the list", aiOf(list) === undefined, show(list));
+    b.send({ type: "delete_shapes", roomId, ids: [other.shapes[0].id, other.shapes[1].id], seq: 301 });
+    await b.next((m) => m.type === "ack" && m.seq === 301);
+
+    /* ── "asking the AI" badge ──────────────────────────────────────── */
+    const busyCount = (n) => (m) => m.type === "ai_busy" && m.userIds?.length === n;
+    const a2 = sock();
+    await a2.authed(A);
+    a2.send({ type: "join_room", roomId });
+    await a2.next(is("joined"));
+    a2.send({ type: "ai_status", roomId, busy: true });
+    check("ai-busy: the room hears who is asking the AI", (await b.next(busyCount(1))) !== null);
+    const b2 = sock();
+    await b2.authed(B);
+    b2.send({ type: "join_room", roomId });
+    check("ai-busy: someone joining mid-generation is told", (await b2.next(busyCount(1))) !== null);
+    a2.send({ type: "ai_status", roomId, busy: false });
+    check("ai-busy: finishing clears it", (await b.next(busyCount(0))) !== null);
+    a2.send({ type: "ai_status", roomId, busy: true });
+    await b.next(busyCount(1));
+    a2.close();
+    check("ai-busy: a tab closing mid-generation clears it", (await b.next(busyCount(0))) !== null);
+    b2.close();
+
+    /* ── AI key vault ───────────────────────────────────────────────── */
+    const C = guestC.data.token;
+    r = await api("POST", "/ai/keys", { token: C, body: { provider: "mock", label: "Bad", apiKey: "mock-wrong-key-0123456789" } });
+    check("keys: a key the provider refuses is a 400", r.status === 400 && /refused/.test(r.data?.message), show(r));
+    r = await api("POST", "/ai/keys", { token: C, body: { provider: "cohere", label: "X", apiKey: MOCK_KEY } });
+    check("keys: an unknown provider is refused", r.status === 400, show(r));
+    r = await api("POST", "/ai/keys", { token: C, body: { provider: "mock", label: "Mock", apiKey: MOCK_KEY } });
+    const keyId = r.data?.key?.id;
+    check(
+      "keys: a good key is saved, masked, first one is the default",
+      r.status === 201 && r.data.key.masked.endsWith(MOCK_KEY.slice(-4)) && r.data.key.isDefault && r.data.models?.length === 2,
+      show(r)
+    );
+    check("keys: the saved key is never sent back", !JSON.stringify(r.data).includes(MOCK_KEY));
+    r = await api("GET", "/ai/keys", { token: C });
+    check("keys: listing never contains the key", r.status === 200 && r.data.keys.length === 1 && !JSON.stringify(r.data).includes(MOCK_KEY), show(r));
+    r = await api("GET", `/ai/keys/${keyId}/models`, { token: C });
+    check("keys: the server can open the key to use it", r.status === 200 && r.data.models?.[0] === "mock-large", show(r));
+    r = await api("PATCH", `/ai/keys/${keyId}`, { token: C, body: { defaultModel: "mock-large", label: "Renamed" } });
+    check("keys: label and model can change", r.status === 200 && r.data.key.defaultModel === "mock-large" && r.data.key.label === "Renamed", show(r));
+    const theirs = await Promise.all([
+      api("GET", `/ai/keys/${keyId}/models`, { token: B }),
+      api("PATCH", `/ai/keys/${keyId}`, { token: B, body: { label: "Mine now" } }),
+      api("DELETE", `/ai/keys/${keyId}`, { token: B }),
+    ]);
+    check("keys: someone else's key is a 404 for every action", theirs.every((x) => x.status === 404), show(theirs.map((x) => x.status)));
+    for (let i = 2; i <= 10; i++) {
+      await api("POST", "/ai/keys", { token: C, body: { provider: "mock", label: `Mock ${i}`, apiKey: MOCK_KEY } });
+    }
+    r = await api("POST", "/ai/keys", { token: C, body: { provider: "mock", label: "Eleven", apiKey: MOCK_KEY } });
+    check("keys: at most 10 keys per account", r.status === 400 && /10 keys/.test(r.data?.message), show(r));
+    r = await api("DELETE", `/ai/keys/${keyId}`, { token: C });
+    const left = (await api("GET", "/ai/keys", { token: C })).data?.keys ?? [];
+    check("keys: deleting the default hands it to another key", r.status === 204 && left.length === 9 && left.filter((k) => k.isDefault).length === 1, show(left.length));
+
     /* ── owner-only, and limits ─────────────────────────────────────── */
     b.send({ type: "clear_room", roomId });
     r = await b.next(is("error"));

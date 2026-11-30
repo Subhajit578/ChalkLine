@@ -1,0 +1,20 @@
+{
+  "mock:mock-large": {
+    "checkedAt": "2026-11-29T09:56:07.304Z",
+    "text": true,
+    "tools": true,
+    "multiTools": true,
+    "vision": true,
+    "strictArgs": true,
+    "avgMs": 1
+  },
+  "mock:mock-small": {
+    "checkedAt": "2026-11-29T09:56:07.306Z",
+    "text": true,
+    "tools": false,
+    "multiTools": false,
+    "vision": true,
+    "strictArgs": false,
+    "avgMs": 0
+  }
+}

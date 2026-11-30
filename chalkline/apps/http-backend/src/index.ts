@@ -2,6 +2,11 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import {isLoggedIn} from "./middleware"
 import {JWT_SECRET, JWT_ALGORITHM, isAllowedOrigin} from '@repo/backend-common/config'
+import { AI_USER_ID, mintGeneration } from '@repo/backend-common/generation'
+import { aiKeyRoutes, markKeyUsed, resolveModel } from './ai/keys'
+import { createLLM, validateToolCalls } from './ai/llm'
+import { DRAW_TOOLS, toShape } from './ai/drawTools'
+import { ProviderError } from './ai/providers'
 import {CreateUserSchema,SigninUserSchema,CreateRoomSchema,ClaimAccountSchema,PresignUploadSchema,ConfirmUploadSchema,UpdateAvatarSchema,SaveNoteSchema,MAX_IMAGE_BYTES} from "@repo/common/types";
 import { guestUsername, MAX_NAME_ATTEMPTS } from "./guestNames";
 import { startGuestSweeper, GUEST_TTL_DAYS, deleteAccount } from "./guestCleanup";
@@ -161,6 +166,10 @@ const presignLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many uploads - wait
 const confirmLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many uploads - wait a few minutes");
 // the note autosaves after a pause in typing, so steady typing stays well under this
 const noteLimiter = perUserLimit(60 * 1000, 120, "Saving the note too often - wait a moment");
+const aiLimiter = perUserLimit(60 * 1000, 10, "Slow down - wait a minute before asking the AI again");
+const aiKeyLimiter = perUserLimit(10 * 60 * 1000, 20, "Too many key checks - wait a few minutes");
+
+app.use(aiKeyRoutes(aiKeyLimiter));
 
 /** Max canvases per account. */
 const MAX_ROOMS_PER_USER = 100;
@@ -667,11 +676,56 @@ app.get("/shapes/:roomId" , isLoggedIn, async (req, res) => {
     }
 })
 /**
+ * The fixed-prompt generation behind the toolbar's sparkle, development only:
+ * your key and model → the provider factory → validated tool calls → shapes
+ * and a ticket. Phase 1 replaces the fixed prompt with the user's own.
+ */
+if (process.env.NODE_ENV === "development") {
+    const system = "You draw on a whiteboard using only the tools you are given. Coordinates are pixels, x grows right and y grows down. Keep labels short and place text inside the box it labels."
+    const prompt = "Draw a small diagram: a box labelled Client with an arrow pointing to a box labelled API."
+    app.post("/ai/dev-generation", isLoggedIn, aiLimiter, async (req, res) => {
+        const roomId = String(req.body?.roomId ?? "")
+        const userId = req.userId!
+        if (!/^\d{1,9}$/.test(roomId)) {
+            return res.status(404).send({ message: "Invalid Room Id" })
+        }
+        try {
+            const room = await prismaClient.room.findUnique({
+                where: { id: Number(roomId) },
+                select: { adminId: true, members: { where: { userId }, select: { id: true } } },
+            })
+            if (!room || (room.adminId !== userId && room.members.length === 0)) {
+                return res.status(404).send({ message: "Invalid Room Id" })
+            }
+            const target = await resolveModel(userId)
+            // the mock answers instantly; a pause makes the "asking AI" badge visible
+            if (target.provider === "mock") await new Promise((resolve) => setTimeout(resolve, 1500))
+            const answer = await createLLM(target).generate({ system, prompt, tools: DRAW_TOOLS, maxTokens: 2048 })
+            await markKeyUsed(target.keyId)
+            const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls)
+            const drawn = valid.map(toShape).filter((s) => s !== null)
+            if (drawn.length === 0) {
+                return res.status(422).send({ message: "The model didn't draw anything - try a different model in AI keys" })
+            }
+            const { generationId, ids, ticket } = mintGeneration({ owner: userId, roomId, count: drawn.length })
+            const shapes = drawn.map((shape, i) => ({ id: ids[i]!, ...shape }))
+            return res.send({ generationId, ticket, shapes, rejected, usage: answer.usage })
+        } catch (err) {
+            if (err instanceof ProviderError) return res.status(err.status).send({ message: err.message })
+            console.error("[ai] dev generation failed", err instanceof Error ? err.message : err)
+            return res.status(500).send({ message: "Could not generate shapes" })
+        }
+    })
+}
+
+/**
  * Everyone on a board - the owner and every member - with how many of its
  * shapes each one drew. Not only the people who drew: the canvas marks who is
  * online from the socket's list of user ids, and anyone in the room can be
- * online. Owner and members cover every author, because a membership is only
- * removed along with the account, and that clears the shapes' author too.
+ * online. Owner and members cover every human author, because a membership is
+ * only removed along with the account, and that clears the shapes' author too.
+ * The one author who is never a member is ChalkLine AI, added while it has
+ * shapes on the board and gone again once they are all undone or deleted.
  *
  * Counts are shapes on the board now: a deleted shape or a cleared board no
  * longer counts for anyone. Same access rule and 404 as /shapes.
@@ -685,7 +739,7 @@ app.get("/people/:roomId", isLoggedIn, async (req, res) => {
     const person = { select: { id: true, username: true, photo: true } }
     try {
         // shortcut: sends every member; page it if boards reach thousands of members
-        const [room, counts] = await Promise.all([
+        const [room, counts, ai] = await Promise.all([
             prismaClient.room.findUnique({
                 where: { id: roomId },
                 select: { adminId: true, admin: person, members: { select: { user: person } } },
@@ -695,12 +749,15 @@ app.get("/people/:roomId", isLoggedIn, async (req, res) => {
                 where: { roomId, userId: { not: null } },
                 _count: { _all: true },
             }),
+            prismaClient.user.findUnique({ where: { id: AI_USER_ID }, ...person }),
         ])
         if (!room || (room.adminId !== userId && !room.members.some((m) => m.user.id === userId))) {
             return res.status(404).send({ message: "Invalid Room Id" })
         }
         const shapes = new Map(counts.map((c) => [c.userId, c._count._all]))
-        const people = [room.admin, ...room.members.map((m) => m.user)].map((u) => ({
+        const authors = [room.admin, ...room.members.map((m) => m.user)]
+        if (ai && shapes.has(ai.id)) authors.push(ai)
+        const people = authors.map((u) => ({
             id: u.id,
             username: u.username,
             avatar: avatarFor(u.photo, u.id),

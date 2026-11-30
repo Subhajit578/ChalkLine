@@ -38,6 +38,22 @@ export async function getExistingShapes(roomId: string): Promise<Shape[]> {
   return drawable;
 }
 
+/** What a generation endpoint answers: shapes placed around (0,0), and the ticket that credits them to the AI. */
+export type GenerationResult = { generationId: string; ticket: string; shapes: Shape[] };
+
+/** A canned generation from the development-only endpoint, until a model exists. */
+export async function devGeneration(roomId: string): Promise<GenerationResult> {
+  const res = await axios.post(
+    `${API_URL}/ai/dev-generation`,
+    { roomId },
+    { headers: { Authorization: `Bearer ${getToken()}` } }
+  );
+  const { generationId, ticket, shapes } = res.data as { generationId: string; ticket: string; shapes: ShapeRow[] };
+  // the same check as loading a board: a shape this client cannot draw is not taken
+  const drawable = shapes.map((row) => ({ id: row.id, type: row.type, ...row.data })).filter(isDrawable);
+  return { generationId, ticket, shapes: drawable };
+}
+
 /** The board's owner and members, with how many of its shapes each drew. */
 export async function getPeople(roomId: string): Promise<Person[]> {
   const res = await axios.get(`${API_URL}/people/${roomId}`, {

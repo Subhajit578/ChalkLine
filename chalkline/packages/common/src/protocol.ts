@@ -112,6 +112,7 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ping") }),
   z.object({ type: z.literal("join_room"), roomId: RoomId }),
   z.object({ type: z.literal("leave_room"), roomId: RoomId }),
+  z.object({ type: z.literal("ai_status"), roomId: RoomId, busy: z.boolean() }),
   // live pencil stroke: relayed, never stored
   z.object({ type: z.literal("stroke_start"), roomId: RoomId, strokeId: Id, color: Color }),
   z.object({
@@ -128,6 +129,9 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     shape: NewShape,
     // the live preview this shape replaces (pencil only)
     strokeId: Id.nullish(),
+    // proof the shape came from an AI generation (see backend-common/generation);
+    // never relayed, so other clients see an ordinary shape
+    ticket: z.string().min(1).max(2048).optional(),
   }),
   z.object({ type: z.literal("update_shape"), roomId: RoomId, seq: Seq, update: ShapeUpdate }),
   z.object({

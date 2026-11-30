@@ -1,0 +1,70 @@
+import type { Adapter } from "../types";
+
+const BASE = "https://generativelanguage.googleapis.com/v1beta";
+const KEPT = new Set(["type", "format", "description", "nullable", "enum", "items", "properties", "required"]);
+
+/** Gemini accepts only part of JSON Schema; anything else makes it refuse the whole request. */
+export function geminiSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(geminiSchema);
+  if (typeof schema !== "object" || schema === null) return schema;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (!KEPT.has(key)) continue;
+    if (key === "properties") {
+      out.properties = Object.fromEntries(Object.entries(value as object).map(([k, v]) => [k, geminiSchema(v)]));
+    } else {
+      out[key] = key === "items" ? geminiSchema(value) : value;
+    }
+  }
+  return out;
+}
+
+export const geminiAdapter: Adapter = {
+  models: ({ apiKey }) => ({
+    url: `${BASE}/models`,
+    headers: { "x-goog-api-key": apiKey },
+    pick: (b) =>
+      b.models
+        .filter((m: { supportedGenerationMethods?: string[] }) => m.supportedGenerationMethods?.includes("generateContent"))
+        .map((m: { name: string }) => m.name.replace(/^models\//, "")),
+  }),
+
+  generate: ({ apiKey, model }, req, jsonSchema) => ({
+    url: `${BASE}/models/${encodeURIComponent(model)}:generateContent`,
+    method: "POST",
+    headers: { "x-goog-api-key": apiKey },
+    body: {
+      systemInstruction: { parts: [{ text: req.system }] },
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: req.prompt },
+            ...(req.images ?? []).map((i) => ({ inlineData: { mimeType: i.mediaType, data: i.base64 } })),
+          ],
+        },
+      ],
+      generationConfig: { maxOutputTokens: req.maxTokens },
+      ...(req.tools?.length && {
+        tools: [
+          {
+            functionDeclarations: req.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              parameters: geminiSchema(jsonSchema(t)),
+            })),
+          },
+        ],
+      }),
+    },
+  }),
+
+  parse: (b) => {
+    const parts: { text?: string; functionCall?: { name: string; args?: unknown } }[] = b.candidates?.[0]?.content?.parts ?? [];
+    return {
+      text: parts.map((p) => p.text ?? "").join(""),
+      toolCalls: parts.filter((p) => p.functionCall).map((p) => ({ name: p.functionCall!.name, args: p.functionCall!.args ?? {} })),
+      usage: { input: b.usageMetadata?.promptTokenCount ?? 0, output: b.usageMetadata?.candidatesTokenCount ?? 0 },
+    };
+  },
+};

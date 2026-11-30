@@ -39,6 +39,7 @@ model User {
   memberships RoomMember[]
   files       File[]
   notes       Note[]
+  aiKeys      AiKey[]
 }
 
 model Room {
@@ -149,5 +150,27 @@ model Note {
 
   @@id([roomId, userId])
   /// account deletion finds a user's notes on other people's boards
+  @@index([userId])
+}
+
+/// A user's own API key for an AI provider, encrypted (see AISuperpower.md).
+model AiKey {
+  id           String    @id @default(uuid())
+  userId       String
+  provider     String
+  label        String
+  baseUrl      String?
+  ciphertext   Bytes
+  iv           Bytes
+  authTag      Bytes
+  keyVersion   Int       @default(1)
+  last4        String
+  defaultModel String?
+  isDefault    Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([userId])
 }

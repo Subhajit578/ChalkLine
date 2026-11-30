@@ -6,7 +6,7 @@
     "build": "tsc -b",
     "start": "node --env-file-if-exists=.env dist/index.js",
     "dev": "tsc -b && NODE_ENV=development node --env-file-if-exists=.env dist/index.js",
-    "test": "tsc -b && node --test \"dist/**/*.test.js\""
+    "test": "tsc -b && NODE_ENV=test node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",
@@ -23,7 +23,8 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.4",
     "helmet": "^8.3.0",
-    "jsonwebtoken": "^9.0.3"
+    "jsonwebtoken": "^9.0.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",

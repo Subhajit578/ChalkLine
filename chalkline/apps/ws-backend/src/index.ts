@@ -1,6 +1,7 @@
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET, JWT_ALGORITHM, isAllowedOrigin } from "@repo/backend-common/config";
+import { AI_USER_ID, isGeneratedBy } from "@repo/backend-common/generation";
 import { prismaClient } from "@repo/db-package/client";
 import {
     ClientMessageSchema,
@@ -46,6 +47,9 @@ const MAX_SHAPES_PER_ROOM = 20_000;
 /** Buffered bytes after which a slow client is dropped. */
 const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 
+/** How long one "asking the AI" lasts if the tab never says it finished. */
+const AI_BUSY_MS = 2 * 60 * 1000;
+
 /** Ping interval; a socket that misses one pong is terminated. */
 const HEARTBEAT_MS = 30_000;
 
@@ -81,6 +85,8 @@ type Room = {
     needsResync: boolean;
     /** rows in this room, as last counted; bumped on every create */
     shapeCount: number;
+    /** sockets waiting on an AI generation, each with its safety timer */
+    aiBusy: Map<WebSocket, NodeJS.Timeout>;
 };
 
 /** Sockets by connection and by room, so a broadcast only visits the room. */
@@ -214,6 +220,7 @@ function roomFor(roomId: string): Room {
             pending: 0,
             needsResync: false,
             shapeCount: 0,
+            aiBusy: new Map(),
         };
         rooms.set(roomId, room);
     }
@@ -230,8 +237,36 @@ function leaveRoom(client: Client, roomId: string) {
     const room = rooms.get(roomId);
     if (!room) return;
     room.sockets.delete(client.socket);
+    const wasBusy = setAiBusy(roomId, room, client.socket, false);
     releaseRoom(roomId, room);
     sendPresence(roomId);
+    if (wasBusy) sendAiBusy(roomId);
+}
+
+/** Who in a room is waiting on the AI, as user ids: the whole list, like presence. */
+function aiBusyIds(room: Room): string[] {
+    const userIds = new Set<string>();
+    for (const socket of room.aiBusy.keys()) {
+        const userId = clients.get(socket)?.userId;
+        if (userId) userIds.add(userId);
+    }
+    return [...userIds];
+}
+
+function sendAiBusy(roomId: string) {
+    const room = rooms.get(roomId);
+    if (room) broadcast(roomId, { type: "ai_busy", roomId, userIds: aiBusyIds(room) });
+}
+
+/** Marks a socket busy or not; true if that changed anything. */
+function setAiBusy(roomId: string, room: Room, socket: WebSocket, busy: boolean): boolean {
+    const timer = room.aiBusy.get(socket);
+    if (timer) clearTimeout(timer);
+    if (!busy) return room.aiBusy.delete(socket);
+    room.aiBusy.set(socket, setTimeout(() => {
+        if (setAiBusy(roomId, room, socket, false)) sendAiBusy(roomId);
+    }, AI_BUSY_MS));
+    return !timer;
 }
 
 /**
@@ -420,6 +455,7 @@ async function joinRoom(client: Client, userId: string, roomId: string) {
         room.sockets.add(socket);
         client.rooms.add(roomId);
         sendPresence(roomId);
+        if (room.aiBusy.size > 0) send(socket, { type: "ai_busy", roomId, userIds: aiBusyIds(room) });
     }
 
     // Sent behind the room's pending writes, so when the client loads the
@@ -475,6 +511,14 @@ async function handle(client: Client, raw: Buffer) {
             return;
 
         // Live pencil stroke: relayed to the room, never stored. Joined rooms only.
+        case "ai_status": {
+            const { roomId, busy } = message;
+            const room = rooms.get(roomId);
+            if (!room || !client.rooms.has(roomId)) return;
+            if (setAiBusy(roomId, room, socket, busy)) sendAiBusy(roomId);
+            return;
+        }
+
         case "stroke_start":
         case "stroke_points":
             if (client.rooms.has(message.roomId)) broadcast(message.roomId, message, socket);
@@ -501,6 +545,11 @@ async function handle(client: Client, raw: Buffer) {
             const { roomId, id, shape, seq } = message;
             if (!requireRoom(client, roomId, seq)) return;
             const strokeId = message.strokeId ?? null;
+            // Credited to ChalkLine AI only with a valid ticket for this exact
+            // shape. A bad one never refuses the shape - the sender keeps it.
+            const author = message.ticket && isGeneratedBy(message.ticket, { owner: userId, roomId, shapeId: id })
+                ? AI_USER_ID
+                : userId;
 
             const room = roomFor(roomId);
             if (room.shapeCount >= MAX_SHAPES_PER_ROOM) {
@@ -535,7 +584,7 @@ async function handle(client: Client, raw: Buffer) {
                     // updating on conflict would resurrect deleted shapes.
                     await withDb(() => prismaClient.shape.upsert({
                         where: { id },
-                        create: { id, type: shape.type, data: shape.data, roomId: Number(roomId), userId },
+                        create: { id, type: shape.type, data: shape.data, roomId: Number(roomId), userId: author },
                         update: {},
                     }));
                     return true;

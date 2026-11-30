@@ -10,17 +10,24 @@
     "./resilience": {
       "types": "./src/resilience.d.ts",
       "default": "./src/resilience.js"
+    },
+    "./generation": {
+      "types": "./src/generation.ts",
+      "default": "./dist/generation.js"
     }
   },
   "dependencies": {
-    "typescript": "^5.9.2"
+    "typescript": "^5.9.2",
+    "jsonwebtoken": "^9.0.3"
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
-    "@types/node": "^22"
+    "@types/node": "^22",
+    "@types/jsonwebtoken": "^9.0.10"
   },
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "test": "tsc -b && NODE_ENV=test node --test \"dist/**/*.test.js\""
   },
   "keywords": [],
   "author": "",

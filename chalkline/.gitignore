@@ -39,6 +39,7 @@ yarn-error.log*
 
 # Local working notes for Claude Code, not part of the project
 CLAUDE.md
+AISuperpower.md
 .claude/
 
 # TypeScript build state

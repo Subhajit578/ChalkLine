@@ -4,6 +4,7 @@ import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "./routin
 import { isDrawable } from "./shapeGuard.ts";
 import { rankPeople } from "./people.ts";
 import { clearOfToolbar } from "./placement.ts";
+import { popLive } from "./generations.ts";
 
 test("simplifyStroke drops points on a straight run and keeps the ends", () => {
   const line = Array.from({ length: 200 }, (_, i) => ({ x: i, y: i * 2 }));
@@ -114,4 +115,20 @@ test("clearOfToolbar moves the top-right corner out from under the toolbar only 
   assert.deepEqual(clearOfToolbar(rect(746, 10, 44, 580), panel, 800, 10), { right: 62 });
   assert.deepEqual(clearOfToolbar(rect(10, 10, 300, 44), panel, 800, 10), {});
   assert.deepEqual(clearOfToolbar(rect(10, 546, 780, 44), panel, 800, 10), {});
+});
+
+test("undo takes back the newest generation still on the board", () => {
+  const stack = [
+    { id: "g1", shapeIds: ["a", "b"] },
+    { id: "g2", shapeIds: ["c"] },
+    { id: "g3", shapeIds: ["d", "e"] },
+  ];
+  // g3 was erased by hand, and b of g1 is gone too
+  const live = new Set(["a", "c"]);
+  const first = popLive(stack, (id) => live.has(id));
+  assert.deepEqual(first.ids, ["c"]);
+  assert.deepEqual(first.stack.map((g) => g.id), ["g1"]);
+  assert.deepEqual(popLive(first.stack, (id) => live.has(id)).ids, ["a"]);
+  assert.deepEqual(popLive([], () => true), { stack: [], ids: [] });
+  assert.equal(stack.length, 3, "the input stack is left alone");
 });

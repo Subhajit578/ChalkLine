@@ -19,6 +19,8 @@ import {
   RectangleHorizontalIcon,
   Sun,
   Trash2,
+  Sparkles,
+  Undo2,
   Minus,
   MoveUpRight,
   MoveRight,
@@ -49,6 +51,9 @@ import { BoardPeople } from "./BoardPeople";
 import { StickyNote, wasNoteOpen } from "./StickyNote";
 import { clearOfToolbar } from "@/draw/placement";
 import { saveBoardAsPdf } from "@/lib/pdf";
+import { devGeneration } from "@/draw/http";
+import { errorMessage } from "@/lib/errors";
+import { listAiKeys } from "@/lib/aiKeys";
 import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONTS } from "@/draw/renderer";
 import type { ConnectionStatus, RoomConnection } from "@/draw/connection";
 import { useTheme } from "./ThemeProvider";
@@ -210,6 +215,33 @@ export function Canvas({
   useEffect(() => {
     game?.setOnGridChange(setGridOn);
   }, [game]);
+
+  const [aiUndoable, setAiUndoable] = useState(0);
+  useEffect(() => {
+    game?.setOnGenerationsChange(setAiUndoable);
+  }, [game]);
+
+  // shortcut: a canned generation from the dev-only endpoint; replaced by the prompt panel in Phase 1
+  async function handleDevGenerate() {
+    if (!game) return;
+    try {
+      if ((await listAiKeys()).length === 0) {
+        showNotice("Add an AI key first: Dashboard → your account → AI keys", "info");
+        return;
+      }
+    } catch (err) {
+      showNotice(errorMessage(err, "Could not check your AI keys"));
+      return;
+    }
+    game.setAiBusy(true);
+    try {
+      game.applyGeneration(await devGeneration(roomId));
+    } catch (err) {
+      showNotice(errorMessage(err, "Could not generate shapes"));
+    } finally {
+      game.setAiBusy(false);
+    }
+  }
 
   // Images arrive three ways - dropped, pasted, or picked from the toolbar -
   // and all three end at Game.addImage. Paste is the one people actually use:
@@ -518,6 +550,9 @@ export function Canvas({
         selectedFont={selectedFont}
         setSelectedFont={setSelectedFont}
         onClear={handleClear}
+        aiUndoable={aiUndoable}
+        onUndoAi={() => game?.undoLastGeneration()}
+        onDevGenerate={process.env.NODE_ENV === "development" ? handleDevGenerate : undefined}
         onPickImage={() => fileInputRef.current?.click()}
         zoom={camera.zoom}
         onZoomIn={() => game?.zoomBy(1.2)}
@@ -593,6 +628,9 @@ function TopBar({
   selectedFont,
   setSelectedFont,
   onClear,
+  aiUndoable,
+  onUndoAi,
+  onDevGenerate,
   onPickImage,
   zoom,
   onZoomIn,
@@ -617,6 +655,11 @@ function TopBar({
   selectedFont: string;
   setSelectedFont: (family: string) => void;
   onClear: () => void;
+  /** AI generations this tab can take back; the undo control shows while above 0 */
+  aiUndoable: number;
+  onUndoAi: () => void;
+  /** development only: drop a canned generation on the board */
+  onDevGenerate?: () => void;
   onPickImage: () => void;
   zoom: number;
   onZoomIn: () => void;
@@ -973,6 +1016,26 @@ function TopBar({
         activeColor={palette.panelText}
         activeBackground={palette.panelBorder}
       />
+
+      {onDevGenerate && (
+        <IconButton
+          onClick={onDevGenerate}
+          activated={false}
+          icon={<Sparkles size={20} />}
+          title="Fake AI generation (development only)"
+          {...iconProps}
+        />
+      )}
+
+      {aiUndoable > 0 && (
+        <IconButton
+          onClick={onUndoAi}
+          activated={false}
+          icon={<Undo2 size={20} />}
+          title={`Undo the last AI generation (${aiUndoable} left)`}
+          {...iconProps}
+        />
+      )}
 
       <IconButton
         onClick={onClear}

@@ -1,0 +1,47 @@
+import type { Adapter } from "../types";
+
+const BASE = "https://api.anthropic.com/v1";
+const VERSION = "2023-06-01";
+
+export const anthropicAdapter: Adapter = {
+  models: ({ apiKey }) => ({
+    url: `${BASE}/models`,
+    headers: { "x-api-key": apiKey, "anthropic-version": VERSION },
+    pick: (b) => b.data.map((m: { id: string }) => m.id),
+  }),
+
+  generate: ({ apiKey, model }, req, jsonSchema) => ({
+    url: `${BASE}/messages`,
+    method: "POST",
+    headers: { "x-api-key": apiKey, "anthropic-version": VERSION },
+    body: {
+      model,
+      max_tokens: req.maxTokens,
+      system: req.system,
+      messages: [
+        {
+          role: "user",
+          content: [
+            ...(req.images ?? []).map((i) => ({
+              type: "image",
+              source: { type: "base64", media_type: i.mediaType, data: i.base64 },
+            })),
+            { type: "text", text: req.prompt },
+          ],
+        },
+      ],
+      ...(req.tools?.length && {
+        tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: jsonSchema(t) })),
+      }),
+    },
+  }),
+
+  parse: (b) => {
+    const blocks: { type: string; text?: string; name?: string; input?: unknown }[] = b.content;
+    return {
+      text: blocks.filter((c) => c.type === "text").map((c) => c.text).join(""),
+      toolCalls: blocks.filter((c) => c.type === "tool_use").map((c) => ({ name: c.name!, args: c.input })),
+      usage: { input: b.usage?.input_tokens ?? 0, output: b.usage?.output_tokens ?? 0 },
+    };
+  },
+};

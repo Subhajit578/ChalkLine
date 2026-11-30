@@ -421,3 +421,21 @@ html:has(.pu), body:has(.pu) { margin: 0; background: var(--pu-surface); }
 @media (prefers-reduced-motion: reduce) {
   .pu *, .pu *::before, .pu *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
+
+.pu-dialog--keys { max-height: 85vh; overflow-y: auto; }
+.pu-keys { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
+.pu-key { border: 1px solid var(--pu-border); border-radius: var(--pu-r-sm); }
+.pu-key-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px; border: 0; background: transparent; color: var(--pu-ink); text-align: left; cursor: pointer; border-radius: var(--pu-r-sm); }
+.pu-key-row:hover { background: var(--pu-accent-quiet); }
+.pu-key-row:focus-visible { outline: 2px solid var(--pu-accent); outline-offset: -2px; }
+.pu-key-row b { flex: 1; min-width: 0; font: 500 15px/1.3 var(--pu-font-sans); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-key-row .pu-menu-tag { margin-left: 0; }
+.pu-key-chevron { color: var(--pu-ink-muted); transition: transform var(--pu-dur) var(--pu-ease); flex: none; }
+.pu-key-row[aria-expanded="true"] .pu-key-chevron { transform: rotate(180deg); }
+.pu-key-body { display: grid; gap: 10px; padding: 0 12px 12px; }
+.pu-key-meta { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; font: 400 13px/1.4 var(--pu-font-sans); }
+.pu-key-meta dt { color: var(--pu-ink-muted); }
+.pu-key-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.pu-key-label { font: 500 13px/1.3 var(--pu-font-sans); color: var(--pu-ink-muted); }
+.pu-key-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pu-dialog--keys > .pu-dialog-actions { margin-top: 16px; }

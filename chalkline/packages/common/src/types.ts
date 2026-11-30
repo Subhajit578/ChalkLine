@@ -129,3 +129,21 @@ export const MAX_NOTE_LENGTH = 2000;
 export const SaveNoteSchema = z.object({
     text: z.string().max(MAX_NOTE_LENGTH, `A note can be at most ${MAX_NOTE_LENGTH} characters`),
 })
+
+/** Most keys one account may store. */
+export const MAX_AI_KEYS = 10;
+
+/** Saving an AI provider key. Which providers exist is checked on the server. */
+export const SaveAiKeySchema = z.object({
+    provider: z.string().min(1).max(40),
+    label: z.string().trim().min(1, "Give the key a name").max(40, "Keep the name under 40 characters"),
+    apiKey: z.string().trim().min(20, "That doesn't look like a full API key").max(300, "That key is too long"),
+    baseUrl: z.string().trim().url("Enter a full URL, like http://localhost:11434/v1").max(200).optional(),
+})
+
+/** Renaming a key, choosing its model, or making it the default. */
+export const UpdateAiKeySchema = z.object({
+    label: z.string().trim().min(1).max(40).optional(),
+    defaultModel: z.string().min(1).max(100).nullable().optional(),
+    isDefault: z.literal(true).optional(),
+})

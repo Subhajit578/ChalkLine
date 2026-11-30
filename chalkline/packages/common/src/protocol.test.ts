@@ -72,3 +72,15 @@ test("room ids, batches and message types are bounded", () => {
   assert.equal(ok({ type: "delete_shapes", roomId: "1", ids: Array(2001).fill("a") }), false);
   assert.equal(ok({ type: "drop_table", roomId: "1" }), false);
 });
+
+test("a shape may carry a generation ticket, within a size cap", () => {
+  const rect = { type: "rect", data: { x: 0, y: 0, width: 10, height: 10 } };
+  assert.ok(ok({ ...shape(rect), ticket: "t.o.k" }));
+  assert.equal(ok({ ...shape(rect), ticket: "x".repeat(2049) }), false);
+  assert.equal(ok({ ...shape(rect), ticket: "" }), false);
+});
+
+test("ai_status says whether someone is waiting on the AI", () => {
+  assert.ok(ok({ type: "ai_status", roomId: "7", busy: true }));
+  assert.equal(ok({ type: "ai_status", roomId: "7", busy: "yes" }), false);
+});

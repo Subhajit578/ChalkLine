@@ -5,6 +5,7 @@ import { getPeople } from "@/draw/http";
 import { rankPeople, type Person } from "@/draw/people";
 import type { RoomConnection } from "@/draw/connection";
 import type { Palette } from "@/draw/theme";
+import { getToken, readClaims } from "@/lib/session";
 
 /** faces in the stack before the rest fold into "+N" */
 const STACK = 4;
@@ -30,6 +31,7 @@ export function BoardPeople({
   const [online, setOnline] = useState<ReadonlySet<string>>(() => new Set());
   const [open, setOpen] = useState(false);
   const [reloads, setReloads] = useState(0);
+  const [aiBusy, setAiBusy] = useState<string[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
   // ids already reloaded for, so someone the server never lists cannot cause a loop
   const askedFor = useRef(new Set<string>());
@@ -47,6 +49,11 @@ export function BoardPeople({
   useEffect(() => {
     connection.onPresence((ids) => setOnline(new Set(ids)));
     return () => connection.onPresence(null);
+  }, [connection]);
+
+  useEffect(() => {
+    connection.onAiBusy(setAiBusy);
+    return () => connection.onAiBusy(null);
   }, [connection]);
 
   // someone online we have no name for joined after the list loaded
@@ -85,10 +92,21 @@ export function BoardPeople({
     color: palette.panelText,
     backdropFilter: "blur(8px)",
   };
+  const busyText = aiBusyText(aiBusy, people);
 
   return (
     // the canvas's top-right corner positions this; the list hangs from its right edge
-    <div ref={rootRef}>
+    <div ref={rootRef} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <span role="status" aria-live="polite" style={busyText ? undefined : visuallyHidden}>
+        {busyText && (
+          <span
+            className="ai-busy-pill"
+            style={{ ...surface, display: "inline-block", padding: "6px 12px", borderRadius: 999, fontSize: 13, whiteSpace: "nowrap" }}
+          >
+            ✨ {busyText}
+          </span>
+        )}
+      </span>
       <button
         type="button"
         aria-expanded={open}
@@ -172,6 +190,15 @@ export function BoardPeople({
       )}
     </div>
   );
+}
+
+function aiBusyText(userIds: string[], people: Person[]): string | null {
+  if (userIds.length === 0) return null;
+  if (userIds.length > 1) return `${userIds.length} people are asking ChalkLine AI…`;
+  const token = getToken();
+  if (token && readClaims(token)?.userId === userIds[0]) return "Asking ChalkLine AI…";
+  const name = people.find((p) => p.id === userIds[0])?.username ?? "Someone";
+  return `${name} is asking ChalkLine AI…`;
 }
 
 function Face({

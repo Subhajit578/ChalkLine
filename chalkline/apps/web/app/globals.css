@@ -65,3 +65,94 @@ body {
 nextjs-portal {
   display: none;
 }
+
+@keyframes ai-busy-pulse {
+  50% { opacity: 0.55; }
+}
+.ai-busy-pill {
+  animation: ai-busy-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-busy-pill { animation: none; }
+}
+
+.confirm-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  animation: confirm-fade 140ms ease-out;
+}
+.confirm-dialog {
+  width: min(400px, 100%);
+  padding: 24px;
+  border-radius: 16px;
+  background: var(--confirm-surface);
+  border: 1px solid var(--confirm-border);
+  color: var(--confirm-text);
+  box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  font-family: inherit;
+  animation: confirm-pop 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+.confirm-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  color: var(--confirm-accent);
+  background: color-mix(in oklab, var(--confirm-accent) 16%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in oklab, var(--confirm-accent) 7%, transparent);
+}
+.confirm-dialog .confirm-title {
+  margin: 18px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.confirm-dialog .confirm-message {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--confirm-muted);
+}
+.confirm-dialog .confirm-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 24px;
+}
+.confirm-btn {
+  flex: 1;
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid var(--confirm-border);
+  background: transparent;
+  color: var(--confirm-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, filter 120ms ease, transform 80ms ease;
+}
+.confirm-btn:hover { background: color-mix(in oklab, var(--confirm-text) 7%, transparent); }
+.confirm-btn:active { transform: scale(0.98); }
+.confirm-btn:focus-visible { outline: 2px solid var(--confirm-accent); outline-offset: 2px; }
+.confirm-btn--primary {
+  border-color: transparent;
+  background: var(--confirm-accent);
+  color: #fff;
+  font-weight: 600;
+}
+.confirm-btn--primary:hover { background: var(--confirm-accent); filter: brightness(1.08); }
+@keyframes confirm-fade { from { opacity: 0; } }
+@keyframes confirm-pop { from { opacity: 0; transform: translateY(6px) scale(0.97); } }
+@media (prefers-reduced-motion: reduce) {
+  .confirm-scrim, .confirm-dialog { animation: none; }
+}

@@ -33,7 +33,7 @@ type Handlers = {
 type Pending = { seq: number; frame: string; message: OutgoingMessage };
 
 /** Live pencil previews are useless late, so they are never queued. */
-const EPHEMERAL = new Set(["stroke_start", "stroke_points"]);
+const EPHEMERAL = new Set(["stroke_start", "stroke_points", "ai_status"]);
 
 /** Limits on changes held while offline. */
 const MAX_OUTBOX = 3000;
@@ -58,6 +58,8 @@ export class RoomConnection {
   /** user ids in the room, as the server last listed them */
   private presence: string[] = [];
   private presenceListener: ((userIds: string[]) => void) | null = null;
+  private aiBusy: string[] = [];
+  private aiBusyListener: ((userIds: string[]) => void) | null = null;
 
   /** the room is joined on the current socket */
   private joined = false;
@@ -102,6 +104,17 @@ export class RoomConnection {
   onPresence(listener: ((userIds: string[]) => void) | null) {
     this.presenceListener = listener;
     listener?.(this.presence);
+  }
+
+  /** Subscribe to who in the room is waiting on the AI. Fires immediately. */
+  onAiBusy(listener: ((userIds: string[]) => void) | null) {
+    this.aiBusyListener = listener;
+    listener?.(this.aiBusy);
+  }
+
+  private setAiBusy(userIds: string[]) {
+    this.aiBusy = userIds;
+    this.aiBusyListener?.(userIds);
   }
 
   /** Stop for good; call when leaving the board. */
@@ -275,6 +288,8 @@ export class RoomConnection {
       this.clearTimers();
       this.joined = false;
       this.live = false;
+      // the server forgets who was waiting with this socket; a rejoin resends the list
+      if (this.aiBusy.length > 0) this.setAiBusy([]);
 
       // Unacknowledged changes may not have arrived: requeue them first, in order.
       if (this.inFlight.size > 0) {
@@ -319,6 +334,12 @@ export class RoomConnection {
         if (Array.isArray(message.userIds)) {
           this.presence = message.userIds.filter((id): id is string => typeof id === "string");
           this.presenceListener?.(this.presence);
+        }
+        return;
+
+      case "ai_busy":
+        if (Array.isArray(message.userIds)) {
+          this.setAiBusy(message.userIds.filter((id): id is string => typeof id === "string"));
         }
         return;
 

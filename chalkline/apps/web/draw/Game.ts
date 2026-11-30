@@ -7,6 +7,8 @@ import { DEFAULT_COLOR, resolveColor, THEMES, type ThemeName } from "./theme";
 import { SELECT_TOLERANCE, ERASER_RADIUS, ShapeRenderer, type Point } from "./renderer";
 import { circleFromDrag, elbowPoints, RECT_KINDS, simplifyStroke, straightPoints, type RectKind } from "./routing";
 import { paintShapes } from "./scene";
+import { popLive, type Generation } from "./generations";
+import type { GenerationResult } from "./http";
 import {
   renderShapesToBlob,
   type BoardRender,
@@ -381,6 +383,12 @@ export class Game {
    */
   private onToolChange: ((tool: Tool) => void) | null = null;
 
+  /** AI generations this tab can still undo, newest last. See undoLastGeneration. */
+  private generations: Generation[] = [];
+
+  /** set by React; told how many generations can be undone. See setOnGenerationsChange. */
+  private onGenerationsChange: ((count: number) => void) | null = null;
+
   /** set by React; shows a message to the person. See setOnNotice. */
   private onNotice: ((message: string, tone: "error" | "info" | "success") => void) | null = null;
 
@@ -500,6 +508,47 @@ export class Game {
    */
   setOnToolChange(cb: (tool: Tool) => void) {
     this.onToolChange = cb;
+  }
+
+  /** Let React show an "Undo AI" control while there is a generation to undo. */
+  setOnGenerationsChange(cb: (count: number) => void) {
+    this.onGenerationsChange = cb;
+    cb(this.generations.length);
+  }
+
+  private setGenerations(next: Generation[]) {
+    this.generations = next;
+    this.onGenerationsChange?.(next.length);
+  }
+
+  /**
+   * Put an AI generation on the board, centred where the user is looking.
+   *
+   * Every shape goes through commitShape like a drawn one - broadcast first,
+   * then stored - carrying the ticket so the server credits it to ChalkLine AI.
+   * The ids came with the ticket, so they are kept; only the position moves.
+   */
+  applyGeneration({ generationId, ticket, shapes }: GenerationResult) {
+    const box = boundsUnion(shapes);
+    if (!box) return;
+    const centre = this.viewportCentreWorld();
+    const dx = centre.x - (box.left + box.right) / 2;
+    const dy = centre.y - (box.top + box.bottom) / 2;
+    const placed = shapes.filter((shape) => !this.shapeIds.has(shape.id));
+    for (const shape of placed) this.commitShape(translate(shape, dx, dy), ticket);
+    this.setGenerations([...this.generations, { id: generationId, shapeIds: placed.map((s) => s.id) }]);
+  }
+
+  /** Tell the room this tab is (or stopped) waiting on the AI. */
+  setAiBusy(busy: boolean) {
+    this.connection.send({ type: "ai_status", roomId: this.roomId, busy });
+  }
+
+  /** Remove the newest AI generation's shapes, for everyone in the room. */
+  undoLastGeneration() {
+    const { stack, ids } = popLive(this.generations, (id) => this.shapeIds.has(id));
+    this.setGenerations(stack);
+    this.deleteShapes(ids);
   }
 
   /** Let React follow the camera, for a zoom readout and a reset control. */
@@ -1297,7 +1346,8 @@ export class Game {
         this.existingShapes = [];
         this.shapeIds.clear();
         this.remoteStrokes.clear();
-        // empty board: nothing left to select, drag or revert
+        // empty board: nothing left to select, drag, revert or undo
+        this.setGenerations([]);
         this.selectedIds.clear();
         this.dragOriginals.clear();
         this.marquee = null;
@@ -1367,7 +1417,7 @@ export class Game {
    * Shared by the mouse handlers and by text, which commits on a blur rather
    * than a mouseup.
    */
-  private commitShape(unrounded: Shape) {
+  private commitShape(unrounded: Shape, ticket?: string) {
     // the other place geometry leaves this client, so rounded for the same
     // reason as updateShape: a circle dragged out lands on x.5 as often as
     // not, and that fraction would be stored and broadcast forever
@@ -1392,6 +1442,7 @@ export class Game {
       },
       strokeId: this.currentStrokeId, // included for pencil; ignored otherwise
       roomId: this.roomId,
+      ...(ticket && { ticket }),
     });
   }
   /**

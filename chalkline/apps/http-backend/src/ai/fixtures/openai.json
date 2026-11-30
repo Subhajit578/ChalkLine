@@ -1,0 +1,27 @@
+{
+  "text": {
+    "id": "chatcmpl-fixture",
+    "object": "chat.completion",
+    "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ready" }, "finish_reason": "stop" }],
+    "usage": { "prompt_tokens": 12, "completion_tokens": 1, "total_tokens": 13 }
+  },
+  "tools": {
+    "id": "chatcmpl-fixture",
+    "object": "chat.completion",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            { "id": "call_1", "type": "function", "function": { "name": "add_rect", "arguments": "{\"x\":0,\"y\":0,\"width\":160,\"height\":80,\"color\":\"blue\"}" } },
+            { "id": "call_2", "type": "function", "function": { "name": "add_text", "arguments": "{\"x\":52,\"y\":28,\"text\":\"Client\",\"color\":\"ink\"}" } }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": { "prompt_tokens": 210, "completion_tokens": 64, "total_tokens": 274 }
+  }
+}

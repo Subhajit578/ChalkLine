@@ -10,6 +10,7 @@ import { DeleteAccountDialog } from "./DeleteAccountDialog";
 import { ClaimAccountDialog } from "./ClaimAccountDialog";
 import { Avatar } from "./Avatar";
 import { AvatarPicker } from "./AvatarPicker";
+import { AiKeysDialog } from "./AiKeysDialog";
 import { BoardThumb } from "./BoardThumb";
 import { makeNotice, ToastStack, type Notice } from "./Toast";
 import { useTheme } from "./ThemeProvider";
@@ -28,6 +29,7 @@ import {
   X,
   ChevronDown,
   UserRound,
+  KeyRound,
   UserPlus,
   Moon,
   Sun,
@@ -137,6 +139,7 @@ export function Dashboard() {
     avatar: string | null;
   } | null>(null);
   const [pickingAvatar, setPickingAvatar] = useState(false);
+  const [managingKeys, setManagingKeys] = useState(false);
   const [claiming, setClaiming] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
 
@@ -393,6 +396,10 @@ export function Dashboard() {
               <UserRound aria-hidden="true" />
               Change avatar
             </button>
+            <button type="button" className="pu-side-item" onClick={() => { setManagingKeys(true); setAccountOpen(false); }}>
+              <KeyRound aria-hidden="true" />
+              AI keys
+            </button>
             {me.isGuest && (
               <button type="button" className="pu-side-item" onClick={() => { setClaiming(true); setAccountOpen(false); }}>
                 <UserPlus aria-hidden="true" />
@@ -629,6 +636,8 @@ export function Dashboard() {
         />
       )}
 
+      {managingKeys && <AiKeysDialog onClose={() => setManagingKeys(false)} />}
+
       {claiming && me && (
         <ClaimAccountDialog
           username={me.username}
@@ -648,7 +657,7 @@ export function Dashboard() {
 
       {deleteTarget && (
         <ConfirmDialog
-          title={`Delete "${deleteTarget.slug}"?`}
+          title={`Delete “${deleteTarget.slug}”?`}
           message="The canvas and everything drawn on it are removed for everyone. This cannot be undone."
           confirmLabel="Delete canvas"
           onConfirm={confirmDelete}
