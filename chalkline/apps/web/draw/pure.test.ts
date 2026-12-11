@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "./routing.ts";
 import { isDrawable } from "./shapeGuard.ts";
 import { rankPeople } from "./people.ts";
-import { clearOfToolbar } from "./placement.ts";
+import { clearOfToolbar, clearSpot } from "./placement.ts";
 import { popLive } from "./generations.ts";
+import { tidy, type Box, type Resize, type TidyOp } from "./tidy.ts";
 
 test("simplifyStroke drops points on a straight run and keeps the ends", () => {
   const line = Array.from({ length: 200 }, (_, i) => ({ x: i, y: i * 2 }));
@@ -129,6 +130,59 @@ test("undo takes back the newest generation still on the board", () => {
   assert.deepEqual(first.ids, ["c"]);
   assert.deepEqual(first.stack.map((g) => g.id), ["g1"]);
   assert.deepEqual(popLive(first.stack, (id) => live.has(id)).ids, ["a"]);
-  assert.deepEqual(popLive([], () => true), { stack: [], ids: [] });
+  assert.deepEqual(popLive([], () => true), { stack: [], ids: [], restore: [] });
   assert.equal(stack.length, 3, "the input stack is left alone");
+});
+
+test("undo puts tidied shapes back, and still deletes what an earlier drawing made", () => {
+  const moved = { type: "rect", id: "a", x: 0, y: 0, width: 10, height: 10, color: "ink" } as const;
+  const stack = [
+    { id: "draw", shapeIds: ["a", "b"] },
+    { id: "tidy", before: [moved, { ...moved, id: "gone" }] },
+  ];
+  const live = new Set(["a", "b"]);
+  const first = popLive(stack, (id) => live.has(id));
+  assert.deepEqual(first, { stack: [stack[0]], ids: [], restore: [moved] });
+  assert.deepEqual(popLive(first.stack, (id) => live.has(id)).ids, ["a", "b"]);
+});
+
+const box = (left: number, top: number, width: number, height: number): Box => ({ left, top, right: left + width, bottom: top + height });
+const item = (b: Box, resize: Resize = "stretch") => ({ box: b, resize });
+const op = (name: string, args: object) => ({ name, args }) as TidyOp;
+
+test("tidy aligns to the selection's own edges and centre lines", () => {
+  const items = [item(box(0, 0, 100, 50)), item(box(200, 40, 50, 100))];
+  assert.deepEqual(tidy(items, [op("align", { edge: "left" })]).map((c) => c.dx), [0, -200]);
+  assert.deepEqual(tidy(items, [op("align", { edge: "right" })]).map((c) => c.dx), [150, 0]);
+  assert.deepEqual(tidy(items, [op("align", { edge: "center" })]).map((c) => c.dx), [75, -100]);
+  assert.deepEqual(tidy(items, [op("align", { edge: "bottom" })]).map((c) => c.dy), [90, 0]);
+  assert.deepEqual(tidy(items, [op("align", { edge: "middle" })]).map((c) => c.dy), [45, -20]);
+});
+
+test("tidy distributes shapes of different widths with equal gaps, outermost ones fixed", () => {
+  const items = [item(box(0, 0, 100, 10)), item(box(500, 0, 20, 10)), item(box(130, 0, 60, 10))];
+  const changes = tidy(items, [op("distribute", { axis: "horizontal" })]);
+  // span 520, widths 180: gaps of 170 -> the 60-wide box starts at 270
+  assert.deepEqual(changes.map((c) => c.dx), [0, 0, 140]);
+  assert.deepEqual(tidy(items.slice(0, 2), [op("distribute", { axis: "horizontal" })]).map((c) => c.dx), [0, 0]);
+});
+
+test("tidy matches sizes: rects stretch, circles and images keep proportions, text and lines are left alone", () => {
+  const items = [item(box(0, 0, 100, 50)), item(box(0, 0, 40, 40), "uniform"), item(box(0, 0, 200, 20)), item(box(0, 0, 5, 300), "none")];
+  const changes = tidy(items, [op("match_size", { dimension: "width", to: "largest" })]);
+  assert.deepEqual(changes.map((c) => [c.sx, c.sy]), [[2, 1], [5, 5], [1, 1], [1, 1]]);
+});
+
+test("tidy applies operations in order", () => {
+  const items = [item(box(0, 0, 50, 50)), item(box(300, 100, 100, 100))];
+  const changes = tidy(items, [op("match_size", { dimension: "both", to: "largest" }), op("align", { edge: "top" })]);
+  assert.deepEqual(changes.map((c) => [c.sx, c.sy, c.dx, c.dy]), [[2, 2, 0, 0], [1, 1, 0, -100]]);
+});
+
+test("clearSpot keeps a free centre, steps right past what is there, and gives up after its tries", () => {
+  const size = { width: 100, height: 100 };
+  const centre = { x: 0, y: 0 };
+  assert.deepEqual(clearSpot(size, centre, []), centre);
+  assert.deepEqual(clearSpot(size, centre, [box(-60, -60, 120, 120)]), { x: 160, y: 0 });
+  assert.deepEqual(clearSpot(size, centre, [box(-1000, -1000, 100000, 2000)]), centre);
 });

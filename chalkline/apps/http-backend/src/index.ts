@@ -2,11 +2,9 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import {isLoggedIn} from "./middleware"
 import {JWT_SECRET, JWT_ALGORITHM, isAllowedOrigin} from '@repo/backend-common/config'
-import { AI_USER_ID, mintGeneration } from '@repo/backend-common/generation'
-import { aiKeyRoutes, markKeyUsed, resolveModel } from './ai/keys'
-import { createLLM, validateToolCalls } from './ai/llm'
-import { DRAW_TOOLS, toShape } from './ai/drawTools'
-import { ProviderError } from './ai/providers'
+import { AI_USER_ID } from '@repo/backend-common/generation'
+import { aiKeyRoutes } from './ai/keys'
+import { aiRoutes } from './ai/routes'
 import {CreateUserSchema,SigninUserSchema,CreateRoomSchema,ClaimAccountSchema,PresignUploadSchema,ConfirmUploadSchema,UpdateAvatarSchema,SaveNoteSchema,MAX_IMAGE_BYTES} from "@repo/common/types";
 import { guestUsername, MAX_NAME_ATTEMPTS } from "./guestNames";
 import { startGuestSweeper, GUEST_TTL_DAYS, deleteAccount } from "./guestCleanup";
@@ -170,6 +168,7 @@ const aiLimiter = perUserLimit(60 * 1000, 10, "Slow down - wait a minute before 
 const aiKeyLimiter = perUserLimit(10 * 60 * 1000, 20, "Too many key checks - wait a few minutes");
 
 app.use(aiKeyRoutes(aiKeyLimiter));
+app.use(aiRoutes(aiLimiter));
 
 /** Max canvases per account. */
 const MAX_ROOMS_PER_USER = 100;
@@ -675,49 +674,6 @@ app.get("/shapes/:roomId" , isLoggedIn, async (req, res) => {
         }
     }
 })
-/**
- * The fixed-prompt generation behind the toolbar's sparkle, development only:
- * your key and model → the provider factory → validated tool calls → shapes
- * and a ticket. Phase 1 replaces the fixed prompt with the user's own.
- */
-if (process.env.NODE_ENV === "development") {
-    const system = "You draw on a whiteboard using only the tools you are given. Coordinates are pixels, x grows right and y grows down. Keep labels short and place text inside the box it labels."
-    const prompt = "Draw a small diagram: a box labelled Client with an arrow pointing to a box labelled API."
-    app.post("/ai/dev-generation", isLoggedIn, aiLimiter, async (req, res) => {
-        const roomId = String(req.body?.roomId ?? "")
-        const userId = req.userId!
-        if (!/^\d{1,9}$/.test(roomId)) {
-            return res.status(404).send({ message: "Invalid Room Id" })
-        }
-        try {
-            const room = await prismaClient.room.findUnique({
-                where: { id: Number(roomId) },
-                select: { adminId: true, members: { where: { userId }, select: { id: true } } },
-            })
-            if (!room || (room.adminId !== userId && room.members.length === 0)) {
-                return res.status(404).send({ message: "Invalid Room Id" })
-            }
-            const target = await resolveModel(userId)
-            // the mock answers instantly; a pause makes the "asking AI" badge visible
-            if (target.provider === "mock") await new Promise((resolve) => setTimeout(resolve, 1500))
-            const answer = await createLLM(target).generate({ system, prompt, tools: DRAW_TOOLS, maxTokens: 2048 })
-            await markKeyUsed(target.keyId)
-            const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls)
-            const drawn = valid.map(toShape).filter((s) => s !== null)
-            if (drawn.length === 0) {
-                return res.status(422).send({ message: "The model didn't draw anything - try a different model in AI keys" })
-            }
-            const { generationId, ids, ticket } = mintGeneration({ owner: userId, roomId, count: drawn.length })
-            const shapes = drawn.map((shape, i) => ({ id: ids[i]!, ...shape }))
-            return res.send({ generationId, ticket, shapes, rejected, usage: answer.usage })
-        } catch (err) {
-            if (err instanceof ProviderError) return res.status(err.status).send({ message: err.message })
-            console.error("[ai] dev generation failed", err instanceof Error ? err.message : err)
-            return res.status(500).send({ message: "Could not generate shapes" })
-        }
-    })
-}
-
 /**
  * Everyone on a board - the owner and every member - with how many of its
  * shapes each one drew. Not only the people who drew: the canvas marks who is

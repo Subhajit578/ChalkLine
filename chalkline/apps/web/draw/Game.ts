@@ -8,7 +8,9 @@ import { SELECT_TOLERANCE, ERASER_RADIUS, ShapeRenderer, type Point } from "./re
 import { circleFromDrag, elbowPoints, RECT_KINDS, simplifyStroke, straightPoints, type RectKind } from "./routing";
 import { paintShapes } from "./scene";
 import { popLive, type Generation } from "./generations";
-import type { GenerationResult } from "./http";
+import type { GenerationResult, TidyBox } from "./http";
+import { isIdentity, tidy, type Resize, type TidyOp } from "./tidy";
+import { clearSpot } from "./placement";
 import {
   renderShapesToBlob,
   type BoardRender,
@@ -160,6 +162,36 @@ function newId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/** A Set that reports its size whenever it changes, so React can follow the selection. */
+class WatchedSet<T> extends Set<T> {
+  onChange: ((size: number) => void) | null = null;
+
+  override add(value: T) {
+    const fresh = !this.has(value);
+    super.add(value);
+    if (fresh) this.onChange?.(this.size);
+    return this;
+  }
+
+  override delete(value: T) {
+    const removed = super.delete(value);
+    if (removed) this.onChange?.(this.size);
+    return removed;
+  }
+
+  override clear() {
+    const had = this.size > 0;
+    super.clear();
+    if (had) this.onChange?.(0);
+  }
+}
+
+/** How match_size may resize a shape: rects stretch, circles and images keep their proportions. */
+function resizeOf(shape: Shape): Resize {
+  if (shape.type === "rect") return "stretch";
+  return shape.type === "circle" || shape.type === "image" ? "uniform" : "none";
+}
+
 /**
  * Whether a key event belongs to a text field rather than to the board.
  *
@@ -283,7 +315,7 @@ export class Game {
    * implies the shapes still exist - a shape deleted elsewhere leaves its id
    * behind until forgetShape or the sweep in paint() removes it.
    */
-  private selectedIds: Set<string> = new Set();
+  private selectedIds = new WatchedSet<string>();
   /**
    * The selected shape exactly as it was when a drag began, or null when no
    * drag is in progress.
@@ -521,8 +553,15 @@ export class Game {
     this.onGenerationsChange?.(next.length);
   }
 
+  /** Let React follow how many shapes are selected - the AI panel tidies two or more. */
+  setOnSelectionChange(cb: (count: number) => void) {
+    this.selectedIds.onChange = cb;
+    cb(this.selectedIds.size);
+  }
+
   /**
-   * Put an AI generation on the board, centred where the user is looking.
+   * Put an AI generation on the board where the user is looking, moved aside
+   * if it would cover something already there, and bring it into view.
    *
    * Every shape goes through commitShape like a drawn one - broadcast first,
    * then stored - carrying the ticket so the server credits it to ChalkLine AI.
@@ -531,12 +570,54 @@ export class Game {
   applyGeneration({ generationId, ticket, shapes }: GenerationResult) {
     const box = boundsUnion(shapes);
     if (!box) return;
-    const centre = this.viewportCentreWorld();
-    const dx = centre.x - (box.left + box.right) / 2;
-    const dy = centre.y - (box.top + box.bottom) / 2;
+    const size = { width: box.right - box.left, height: box.bottom - box.top };
+    const spot = clearSpot(size, this.viewportCentreWorld(), this.existingShapes.map(boundsOf));
+    const dx = spot.x - (box.left + box.right) / 2;
+    const dy = spot.y - (box.top + box.bottom) / 2;
     const placed = shapes.filter((shape) => !this.shapeIds.has(shape.id));
     for (const shape of placed) this.commitShape(translate(shape, dx, dy), ticket);
     this.setGenerations([...this.generations, { id: generationId, shapeIds: placed.map((s) => s.id) }]);
+
+    const view = visibleWorldBounds(this.screenSize(), this.camera);
+    const inView = spot.x - size.width / 2 >= view.left && spot.x + size.width / 2 <= view.right;
+    if (!inView) this.setCamera(cameraCentredOn(spot, this.screenSize(), this.camera.zoom));
+  }
+
+  /** The selection as Tidy sends it: ids to apply the answer to, and each shape's type and box for the model. */
+  tidyTarget(): { ids: string[]; boxes: TidyBox[] } {
+    const shapes = this.selectedShapes();
+    return {
+      ids: shapes.map((s) => s.id),
+      boxes: shapes.map((s) => {
+        const b = boundsOf(s);
+        const round = Math.round;
+        return { type: s.type, x: round(b.left), y: round(b.top), width: round(b.right - b.left), height: round(b.bottom - b.top) };
+      }),
+    };
+  }
+
+  /**
+   * Apply Tidy's operations to the shapes that were selected when it was
+   * asked, for everyone, as one update. Returns how many shapes moved.
+   */
+  applyTidy(ops: TidyOp[], ids: string[]): number {
+    const wanted = new Set(ids);
+    const before = this.existingShapes.filter((s) => wanted.has(s.id));
+    const changes = tidy(before.map((s) => ({ box: boundsOf(s), resize: resizeOf(s) })), ops);
+    const moved: Shape[] = [];
+    const after: Shape[] = [];
+    before.forEach((shape, i) => {
+      const c = changes[i]!;
+      if (isIdentity(c)) return;
+      const b = boundsOf(shape);
+      const sized = c.sx === 1 && c.sy === 1 ? shape : scale(shape, { x: b.left, y: b.top }, c.sx, c.sy);
+      moved.push(shape);
+      after.push(translate(sized, c.dx, c.dy));
+    });
+    if (after.length === 0) return 0;
+    this.updateShapes(after);
+    this.setGenerations([...this.generations, { id: newId(), before: moved }]);
+    return after.length;
   }
 
   /** Tell the room this tab is (or stopped) waiting on the AI. */
@@ -544,11 +625,12 @@ export class Game {
     this.connection.send({ type: "ai_status", roomId: this.roomId, busy });
   }
 
-  /** Remove the newest AI generation's shapes, for everyone in the room. */
+  /** Take back the newest AI action, for everyone in the room: delete what it drew, or put back what it moved. */
   undoLastGeneration() {
-    const { stack, ids } = popLive(this.generations, (id) => this.shapeIds.has(id));
+    const { stack, ids, restore } = popLive(this.generations, (id) => this.shapeIds.has(id));
     this.setGenerations(stack);
     this.deleteShapes(ids);
+    this.updateShapes(restore);
   }
 
   /** Let React follow the camera, for a zoom readout and a reset control. */

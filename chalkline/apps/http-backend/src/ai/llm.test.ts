@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createLLM, validateToolCalls } from "./llm";
 import { ProviderError, type Fetch, type Provider } from "./providers";
 import { geminiSchema } from "./adapters/gemini";
-import { DRAW_TOOLS, toShape } from "./drawTools";
+import { DRAW_TOOLS, toShapes } from "./drawTools";
 import openaiReplies from "./fixtures/openai.json";
 import anthropicReplies from "./fixtures/anthropic.json";
 import geminiReplies from "./fixtures/gemini.json";
@@ -133,10 +133,9 @@ test("Gemini's schema keeps only what Gemini accepts", () => {
 
 test("the mock draws the diagram without a network", async () => {
   const answer = await createLLM({ provider: "mock", model: "mock-large", apiKey: "x" }).generate(ask);
-  const shapes = validateToolCalls(DRAW_TOOLS, answer.toolCalls).valid.map(toShape);
-  assert.equal(shapes.length, 5);
-  assert.ok(shapes.every((s) => s !== null));
-  assert.deepEqual(shapes.map((s) => s!.type), ["rect", "text", "arrow", "rect", "text"]);
+  const { shapes, dropped } = toShapes(validateToolCalls(DRAW_TOOLS, answer.toolCalls).valid);
+  assert.equal(dropped, 0);
+  assert.deepEqual(shapes.map((s) => s.type), ["rect", "text", "rect", "text", "arrow"]);
 });
 
 test("mock-small ignores tools, like a model that cannot draw", async () => {

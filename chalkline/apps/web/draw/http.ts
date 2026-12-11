@@ -5,6 +5,7 @@ import { errorStatus } from "@/lib/errors";
 import { isDrawable } from "./shapeGuard";
 import type { Shape } from "./Game";
 import type { Person } from "./people";
+import type { TidyOp } from "./tidy";
 
 type ShapeRow = {
   id: string;
@@ -38,20 +39,43 @@ export async function getExistingShapes(roomId: string): Promise<Shape[]> {
   return drawable;
 }
 
-/** What a generation endpoint answers: shapes placed around (0,0), and the ticket that credits them to the AI. */
-export type GenerationResult = { generationId: string; ticket: string; shapes: Shape[] };
+/** What /ai/draw answers: shapes placed around (0,0), the ticket that credits them to the AI, and how many calls were dropped. */
+export type GenerationResult = { generationId: string; ticket: string; shapes: Shape[]; rejected: number };
 
-/** A canned generation from the development-only endpoint, until a model exists. */
-export async function devGeneration(roomId: string): Promise<GenerationResult> {
+/** Ask the AI to draw on this board, on your default key and model. */
+export async function aiDraw(roomId: string, prompt: string, signal?: AbortSignal): Promise<GenerationResult> {
   const res = await axios.post(
-    `${API_URL}/ai/dev-generation`,
-    { roomId },
-    { headers: { Authorization: `Bearer ${getToken()}` } }
+    `${API_URL}/ai/draw`,
+    { roomId, prompt },
+    { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
-  const { generationId, ticket, shapes } = res.data as { generationId: string; ticket: string; shapes: ShapeRow[] };
+  const { generationId, ticket, shapes, rejected } = res.data as {
+    generationId: string;
+    ticket: string;
+    shapes: ShapeRow[];
+    rejected: number;
+  };
   // the same check as loading a board: a shape this client cannot draw is not taken
   const drawable = shapes.map((row) => ({ id: row.id, type: row.type, ...row.data })).filter(isDrawable);
-  return { generationId, ticket, shapes: drawable };
+  return { generationId, ticket, shapes: drawable, rejected: rejected + shapes.length - drawable.length };
+}
+
+/** A selected shape as Tidy describes it to the model: its type and box, never its text. */
+export type TidyBox = { type: string; x: number; y: number; width: number; height: number };
+
+/** Ask the AI which tidy operations fit the instruction; the board applies them itself. */
+export async function aiTidy(
+  roomId: string,
+  prompt: string,
+  boxes: TidyBox[],
+  signal?: AbortSignal
+): Promise<{ ops: TidyOp[]; rejected: number }> {
+  const res = await axios.post(
+    `${API_URL}/ai/tidy`,
+    { roomId, prompt, boxes },
+    { headers: { Authorization: `Bearer ${getToken()}` }, signal }
+  );
+  return res.data;
 }
 
 /** The board's owner and members, with how many of its shapes each drew. */

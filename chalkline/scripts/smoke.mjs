@@ -226,28 +226,46 @@ async function main() {
       show(stored)
     );
 
-    /* ── AI generations (dev endpoint) ──────────────────────────────── */
+    /* ── AI: drawing and tidying ────────────────────────────────────── */
     const guestC = await api("POST", "/guest");
     tokens.push(guestC.data.token);
-    r = await api("POST", "/ai/dev-generation", { token: guestC.data.token, body: { roomId } });
-    check("ai: no ticket for a board you are not on", r.status === 404, show(r));
-    r = await api("POST", "/ai/dev-generation", { token: B, body: { roomId } });
+    const draw = (token, body = { roomId, prompt: "Client and API, connected" }) => api("POST", "/ai/draw", { token, body });
+    const twoBoxes = [{ type: "rect", x: 0, y: 0, width: 10, height: 10 }, { type: "rect", x: 50, y: 30, width: 10, height: 10 }];
+    const tidy = (token, boxes = twoBoxes) => api("POST", "/ai/tidy", { token, body: { roomId, prompt: "line them up", boxes } });
+    r = await draw(guestC.data.token);
+    check("ai: no drawing on a board you are not on", r.status === 404, show(r));
+    r = await draw(B);
     check("ai: a member with no key is asked to add one", r.status === 400 && /Add an AI key/.test(r.data?.message), show(r));
+    r = await draw(B, { roomId, prompt: "   " });
+    check("ai: an empty prompt is refused", r.status === 400, show(r));
+    r = await draw(B, { roomId, prompt: "x".repeat(1001) });
+    check("ai: a prompt over 1000 characters is refused", r.status === 400, show(r));
+    r = await tidy(B, twoBoxes.slice(0, 1));
+    check("ai: tidy needs at least two shapes", r.status === 400 && /two/.test(r.data?.message), show(r));
+    r = await tidy(B, Array.from({ length: 201 }, () => twoBoxes[0]));
+    check("ai: tidy takes at most 200 shapes", r.status === 400, show(r));
     const MOCK_KEY = "mock-valid-key-for-development";
     const aiKey = (await api("POST", "/ai/keys", { token: A, body: { provider: "mock", label: "Mock", apiKey: MOCK_KEY } })).data?.key;
-    r = await api("POST", "/ai/dev-generation", { token: A, body: { roomId } });
+    r = await draw(A);
     check("ai: a key with no model chosen is a clear 400", r.status === 400 && /Choose a model/.test(r.data?.message), show(r));
     await api("PATCH", `/ai/keys/${aiKey?.id}`, { token: A, body: { defaultModel: "mock-small" } });
-    r = await api("POST", "/ai/dev-generation", { token: A, body: { roomId } });
-    check("ai: a model that ignores tools draws nothing, and says so", r.status === 422, show(r));
+    r = await draw(A);
+    check("ai: a model that ignores tools draws nothing, and says so", r.status === 422 && /model/i.test(r.data?.message), show(r));
     await api("PATCH", `/ai/keys/${aiKey?.id}`, { token: A, body: { defaultModel: "mock-large" } });
-    r = await api("POST", "/ai/dev-generation", { token: A, body: { roomId } });
+    r = await draw(A);
     const gen = r.data;
     check(
       "ai: key → factory → validated tool calls → shapes and a ticket",
       r.status === 200 && gen?.shapes?.length === 5 && typeof gen?.ticket === "string" && gen.usage?.output > 0,
       show(r)
     );
+    check(
+      "ai: the server centres labels and runs connectors between shapes",
+      gen?.shapes?.map((s) => s.type).join() === "rect,text,rect,text,arrow",
+      show(gen?.shapes)
+    );
+    r = await tidy(A);
+    check("ai: tidy answers with operations for the browser to apply", r.status === 200 && r.data?.ops?.[0]?.name === "align" && !("shapes" in r.data), show(r));
     r = await api("GET", "/rooms", { token: gen.ticket });
     check("ai: a ticket does not work as a session token", r.status === 401, show(r));
 
@@ -266,7 +284,7 @@ async function main() {
     const shapesOfB = (list) => list.find((p) => p.username === guestB.data.username)?.shapes;
 
     // B replays A's ticket for an id of a fresh generation: stored, but as B's own
-    const other = (await api("POST", "/ai/dev-generation", { token: A, body: { roomId } })).data;
+    const other = (await draw(A)).data;
     b.send({ type: "shape", roomId, id: other.shapes[0].id, shape: rect, ticket: gen.ticket, seq: 200 });
     await b.next((m) => m.type === "ack" && m.seq === 200);
     b.send({ type: "shape", roomId, id: other.shapes[1].id, shape: rect, ticket: other.ticket, seq: 201 });
@@ -285,6 +303,10 @@ async function main() {
     check("ai: once its shapes are undone, ChalkLine AI leaves the list", aiOf(list) === undefined, show(list));
     b.send({ type: "delete_shapes", roomId, ids: [other.shapes[0].id, other.shapes[1].id], seq: 301 });
     await b.next((m) => m.type === "ack" && m.seq === 301);
+
+    for (let i = 0; i < 9; i++) await draw(guestC.data.token);
+    r = await draw(guestC.data.token);
+    check("ai: the eleventh AI request in a minute is turned away", r.status === 429 && /Slow down/.test(r.data?.message), show(r));
 
     /* ── "asking the AI" badge ──────────────────────────────────────── */
     const busyCount = (n) => (m) => m.type === "ai_busy" && m.userIds?.length === n;

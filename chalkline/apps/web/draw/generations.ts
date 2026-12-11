@@ -1,26 +1,32 @@
-/**
- * The narrow undo for AI generations: a stack of the shape ids each one made.
- *
- * Lives only as long as the tab, and only the person who prompted holds it.
- * Undo removes a generation's shapes even if they were edited since - "undo"
- * means "take back what that generation made".
- */
-export type Generation = { id: string; shapeIds: string[] };
+import type { Shape } from "./Game";
 
 /**
- * The newest generation that still has shapes on the board, and the stack
- * without it. Generations whose shapes are all gone (deleted by hand, erased,
- * or the board cleared) are dropped on the way, so one undo always removes
- * something when anything is left to remove.
+ * The narrow undo for AI actions: a stack of what each one did. A drawing is
+ * taken back by deleting the shapes it made, a tidy by putting the shapes it
+ * moved back where they were.
+ *
+ * Lives only as long as the tab, and only the person who prompted holds it.
+ * Undo applies even to shapes edited since - "undo" means "take back what
+ * that AI action did".
+ */
+export type Generation = { id: string; shapeIds: string[] } | { id: string; before: Shape[] };
+
+/**
+ * The newest action that still has shapes on the board, and the stack without
+ * it. Actions whose shapes are all gone (deleted by hand, erased, or the board
+ * cleared) are dropped on the way, so one undo always does something when
+ * anything is left to undo.
  */
 export function popLive(
   stack: readonly Generation[],
   isLive: (id: string) => boolean
-): { stack: Generation[]; ids: string[] } {
+): { stack: Generation[]; ids: string[]; restore: Shape[] } {
   const rest = [...stack];
   while (rest.length > 0) {
-    const ids = rest.pop()!.shapeIds.filter(isLive);
-    if (ids.length > 0) return { stack: rest, ids };
+    const top = rest.pop()!;
+    const ids = "shapeIds" in top ? top.shapeIds.filter(isLive) : [];
+    const restore = "before" in top ? top.before.filter((shape) => isLive(shape.id)) : [];
+    if (ids.length > 0 || restore.length > 0) return { stack: rest, ids, restore };
   }
-  return { stack: rest, ids: [] };
+  return { stack: rest, ids: [], restore: [] };
 }

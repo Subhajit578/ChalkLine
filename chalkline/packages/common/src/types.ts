@@ -147,3 +147,29 @@ export const UpdateAiKeySchema = z.object({
     defaultModel: z.string().min(1).max(100).nullable().optional(),
     isDefault: z.literal(true).optional(),
 })
+
+/** Longest instruction the AI panel sends, for drawing and for tidying. */
+export const MAX_AI_PROMPT = 1000;
+
+/** Most shapes one tidy rearranges. */
+export const MAX_TIDY_SHAPES = 200;
+
+const AiRoomId = z.string().regex(/^[1-9]\d{0,8}$/, "Invalid Room Id");
+const AiPrompt = z.string().trim().max(MAX_AI_PROMPT, `Keep it under ${MAX_AI_PROMPT} characters`);
+const AiCoord = z.number().min(-1e9).max(1e9);
+
+/** Asking the AI to draw on a board. */
+export const AiDrawSchema = z.object({
+    roomId: AiRoomId,
+    prompt: AiPrompt.min(1, "Type what to draw"),
+})
+
+/** Asking the AI to tidy a selection: only each shape's type and box are sent, never its text. */
+export const AiTidySchema = z.object({
+    roomId: AiRoomId,
+    prompt: AiPrompt,
+    boxes: z
+        .array(z.object({ type: z.string().min(1).max(20), x: AiCoord, y: AiCoord, width: AiCoord, height: AiCoord }))
+        .min(2, "Select at least two shapes to tidy")
+        .max(MAX_TIDY_SHAPES, `Tidy at most ${MAX_TIDY_SHAPES} shapes at a time`),
+})

@@ -51,9 +51,7 @@ import { BoardPeople } from "./BoardPeople";
 import { StickyNote, wasNoteOpen } from "./StickyNote";
 import { clearOfToolbar } from "@/draw/placement";
 import { saveBoardAsPdf } from "@/lib/pdf";
-import { devGeneration } from "@/draw/http";
-import { errorMessage } from "@/lib/errors";
-import { listAiKeys } from "@/lib/aiKeys";
+import { AiPanel } from "./AiPanel";
 import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONTS } from "@/draw/renderer";
 import type { ConnectionStatus, RoomConnection } from "@/draw/connection";
 import { useTheme } from "./ThemeProvider";
@@ -221,27 +219,24 @@ export function Canvas({
     game?.setOnGenerationsChange(setAiUndoable);
   }, [game]);
 
-  // shortcut: a canned generation from the dev-only endpoint; replaced by the prompt panel in Phase 1
-  async function handleDevGenerate() {
-    if (!game) return;
-    try {
-      if ((await listAiKeys()).length === 0) {
-        showNotice("Add an AI key first: Dashboard → your account → AI keys", "info");
-        return;
-      }
-    } catch (err) {
-      showNotice(errorMessage(err, "Could not check your AI keys"));
-      return;
-    }
-    game.setAiBusy(true);
-    try {
-      game.applyGeneration(await devGeneration(roomId));
-    } catch (err) {
-      showNotice(errorMessage(err, "Could not generate shapes"));
-    } finally {
-      game.setAiBusy(false);
-    }
-  }
+  const [aiOpen, setAiOpen] = useState(false);
+  const [selectionCount, setSelectionCount] = useState(0);
+  useEffect(() => {
+    game?.setOnSelectionChange(setSelectionCount);
+  }, [game]);
+
+  // "/" opens the AI panel, unless the key is being typed into a field
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) return;
+      e.preventDefault();
+      setAiOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Images arrive three ways - dropped, pasted, or picked from the toolbar -
   // and all three end at Game.addImage. Paste is the one people actually use:
@@ -507,7 +502,7 @@ export function Canvas({
           zoom will do it just as well, and needing to switch tools to find
           your way back is a strange thing to ask. Still conditional on being
           lost, so it never covers a board someone can already see. */}
-      {!contentVisible && (
+      {!contentVisible && !aiOpen && (
         <button
           type="button"
           onClick={() => game?.scrollToNearestContent()}
@@ -537,6 +532,18 @@ export function Canvas({
 
       <ToastStack notices={notices} onDismiss={dismissNotice} />
 
+      {aiOpen && game && (
+        <AiPanel
+          game={game}
+          roomId={roomId}
+          palette={palette}
+          selectionCount={selectionCount}
+          // above a toolbar docked along the bottom
+          bottom={toolbarRect && toolbarRect.width > toolbarRect.height && toolbarRect.top > size.h / 2 ? size.h - toolbarRect.top + 12 : 24}
+          onClose={() => setAiOpen(false)}
+        />
+      )}
+
       <TopRightCorner avoid={toolbarRect}>
         <StickyNote roomId={roomId} open={noteOpen} onOpenChange={setNoteOpen} palette={palette} />
         <BoardPeople roomId={roomId} connection={connection} palette={palette} />
@@ -552,7 +559,8 @@ export function Canvas({
         onClear={handleClear}
         aiUndoable={aiUndoable}
         onUndoAi={() => game?.undoLastGeneration()}
-        onDevGenerate={process.env.NODE_ENV === "development" ? handleDevGenerate : undefined}
+        aiOpen={aiOpen}
+        onToggleAi={() => setAiOpen((open) => !open)}
         onPickImage={() => fileInputRef.current?.click()}
         zoom={camera.zoom}
         onZoomIn={() => game?.zoomBy(1.2)}
@@ -630,7 +638,8 @@ function TopBar({
   onClear,
   aiUndoable,
   onUndoAi,
-  onDevGenerate,
+  aiOpen,
+  onToggleAi,
   onPickImage,
   zoom,
   onZoomIn,
@@ -658,8 +667,8 @@ function TopBar({
   /** AI generations this tab can take back; the undo control shows while above 0 */
   aiUndoable: number;
   onUndoAi: () => void;
-  /** development only: drop a canned generation on the board */
-  onDevGenerate?: () => void;
+  aiOpen: boolean;
+  onToggleAi: () => void;
   onPickImage: () => void;
   zoom: number;
   onZoomIn: () => void;
@@ -1017,15 +1026,13 @@ function TopBar({
         activeBackground={palette.panelBorder}
       />
 
-      {onDevGenerate && (
-        <IconButton
-          onClick={onDevGenerate}
-          activated={false}
-          icon={<Sparkles size={20} />}
-          title="Fake AI generation (development only)"
-          {...iconProps}
-        />
-      )}
+      <IconButton
+        onClick={onToggleAi}
+        activated={aiOpen}
+        icon={<Sparkles size={20} />}
+        title="Ask ChalkLine AI (/)"
+        {...iconProps}
+      />
 
       {aiUndoable > 0 && (
         <IconButton
