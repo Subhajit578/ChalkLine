@@ -42,6 +42,7 @@ export const anthropicAdapter: Adapter = {
       text: blocks.filter((c) => c.type === "text").map((c) => c.text).join(""),
       toolCalls: blocks.filter((c) => c.type === "tool_use").map((c) => ({ name: c.name!, args: c.input })),
       usage: { input: b.usage?.input_tokens ?? 0, output: b.usage?.output_tokens ?? 0 },
+      truncated: b.stop_reason === "max_tokens",
     };
   },
 };

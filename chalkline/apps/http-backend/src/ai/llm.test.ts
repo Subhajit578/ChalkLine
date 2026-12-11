@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createLLM, validateToolCalls } from "./llm";
-import { ProviderError, type Fetch, type Provider } from "./providers";
+import { ProviderError, send, type Fetch, type Provider } from "./providers";
+import { THINKING_ROOM } from "./types";
 import { geminiSchema } from "./adapters/gemini";
 import { DRAW_TOOLS, toShapes } from "./drawTools";
 import openaiReplies from "./fixtures/openai.json";
@@ -53,6 +54,71 @@ for (const provider of ["openai", "anthropic", "gemini"] as const) {
     });
   });
 }
+
+const CUT_OFF = {
+  openai: { ...openaiReplies.tools, choices: [{ ...openaiReplies.tools.choices[0], finish_reason: "length" }] },
+  anthropic: { ...anthropicReplies.tools, stop_reason: "max_tokens" },
+  gemini: { ...geminiReplies.tools, candidates: [{ ...geminiReplies.tools.candidates[0], finishReason: "MAX_TOKENS" }] },
+};
+
+for (const provider of ["openai", "anthropic", "gemini"] as const) {
+  test(`${provider}: a reply cut off by the token limit is a clear 422, not half a drawing`, async () => {
+    const llm = createLLM({ provider, model: "m-1", apiKey: KEY, fetch: fakeFetch(CUT_OFF[provider]) });
+    await assert.rejects(llm.generate(ask), (err: unknown) => {
+      assert.ok(err instanceof ProviderError);
+      assert.equal(err.status, 422);
+      assert.match(err.message, /ran out of room/);
+      return true;
+    });
+  });
+}
+
+test("models that think before answering get room for it; others get the budget asked for", async () => {
+  const budget = async (provider: "openai" | "gemini", model: string) => {
+    const seen: Seen[] = [];
+    await createLLM({ provider, model, apiKey: KEY, fetch: fakeFetch(REPLIES[provider].tools, 200, seen) }).generate(ask);
+    const body = seen[0]!.body;
+    return provider === "openai" ? body.max_completion_tokens : body.generationConfig.maxOutputTokens;
+  };
+  assert.equal(await budget("openai", "gpt-5-mini"), 500 + THINKING_ROOM);
+  assert.equal(await budget("openai", "o4-mini"), 500 + THINKING_ROOM);
+  assert.equal(await budget("openai", "gpt-4o"), 500);
+  assert.equal(await budget("gemini", "gemini-2.5-flash"), 500 + THINKING_ROOM);
+  assert.equal(await budget("gemini", "gemini-3-pro-preview"), 500 + THINKING_ROOM);
+  assert.equal(await budget("gemini", "gemini-2.0-flash"), 500);
+});
+
+/** A provider that never answers: the call ends only when its signal is aborted. */
+const silent = ((_url: string, init: RequestInit) =>
+  new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)))) as unknown as Fetch;
+
+test("a provider that takes too long is a 504 saying so, not 'couldn't reach'", async () => {
+  // AbortSignal.timeout's timer does not hold the process open by itself; a server's sockets do
+  const alive = setInterval(() => {}, 1000);
+  try {
+    await assert.rejects(send("openai", { url: "https://example.test", headers: {} }, { timeoutMs: 20, fetch: silent }), (err: unknown) => {
+      assert.ok(err instanceof ProviderError);
+      assert.equal(err.status, 504);
+      assert.match(err.message, /took too long/);
+      return true;
+    });
+  } finally {
+    clearInterval(alive);
+  }
+});
+
+test("cancelling aborts the provider call itself", async () => {
+  let signal: AbortSignal | undefined;
+  const watching = ((url: string, init: RequestInit) => {
+    signal = init.signal!;
+    return silent(url, init);
+  }) as unknown as Fetch;
+  const controller = new AbortController();
+  const asked = createLLM({ provider: "anthropic", model: "m", apiKey: KEY, fetch: watching }).generate({ ...ask, signal: controller.signal });
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(asked, (err: unknown) => err instanceof ProviderError && err.status === 499);
+  assert.equal(signal?.aborted, true);
+});
 
 test("each provider's request is in its own dialect", async () => {
   const bodies: Record<string, any> = {};

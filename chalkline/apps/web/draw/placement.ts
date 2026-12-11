@@ -20,7 +20,24 @@ export function clearOfToolbar(
   return bar.width < bar.height ? { right: viewWidth - bar.left + 8 } : { top: bar.bottom + 8 };
 }
 
-type Area = { left: number; top: number; right: number; bottom: number };
+export type Area = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * What is left of a `view` once bars along its edges (the toolbar, the AI
+ * panel) are taken off: each one trims the side it sits nearest to.
+ */
+export function freeArea(view: { width: number; height: number }, bars: Area[]): Area {
+  const free = { left: 0, top: 0, right: view.width, bottom: view.height };
+  for (const bar of bars) {
+    const gaps = { top: bar.top, bottom: view.height - bar.bottom, left: bar.left, right: view.width - bar.right };
+    const nearest = Math.min(gaps.top, gaps.bottom, gaps.left, gaps.right);
+    if (gaps.top === nearest) free.top = Math.max(free.top, bar.bottom);
+    else if (gaps.bottom === nearest) free.bottom = Math.min(free.bottom, bar.top);
+    else if (gaps.left === nearest) free.left = Math.max(free.left, bar.right);
+    else free.right = Math.min(free.right, bar.left);
+  }
+  return free;
+}
 
 /**
  * Where to centre a new drawing of `size`: on `centre` if that covers nothing

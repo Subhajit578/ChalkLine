@@ -37,14 +37,16 @@ async function ask(userId: string, request: GenerateRequest) {
 }
 
 /** When the model did nothing usable: its own sentence if it wrote one, else the fallback. */
-function nothingDone(said: string, fallback: string) {
+export function nothingDone(said: string, fallback: string) {
   const sentence = said.trim();
   if (!sentence) return fallback;
-  return `The model said: “${sentence.length > MODEL_SAID_MAX ? `${sentence.slice(0, MODEL_SAID_MAX)}…` : sentence}”`;
+  // cut by code point, so an emoji at the cut is not split in half
+  const chars = Array.from(sentence);
+  return `The model said: “${chars.length > MODEL_SAID_MAX ? `${chars.slice(0, MODEL_SAID_MAX).join("")}…` : sentence}”`;
 }
 
 /** Runs an AI request, abandoning the provider call if the browser stops waiting for it. */
-async function run(res: Response, failure: string, work: (signal: AbortSignal) => Promise<unknown>) {
+export async function run(res: Response, failure: string, work: (signal: AbortSignal) => Promise<unknown>) {
   const controller = new AbortController();
   res.on("close", () => {
     if (!res.writableFinished) controller.abort();
@@ -75,7 +77,7 @@ export function aiRoutes(limiter: RequestHandler): Router {
       if (shapes.length === 0) {
         return res.status(422).send({ message: nothingDone(answer.text, "The model didn't draw anything - try a different model in AI keys") });
       }
-      const { generationId, ids, ticket } = mintGeneration({ owner: userId, roomId, count: shapes.length });
+      const { generationId, ids, ticket } = mintGeneration({ owner: userId, roomId, shapes });
       return res.send({
         generationId,
         ticket,

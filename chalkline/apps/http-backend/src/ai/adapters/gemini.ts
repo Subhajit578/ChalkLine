@@ -1,6 +1,8 @@
-import type { Adapter } from "../types";
+import { THINKING_ROOM, type Adapter } from "../types";
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
+// 2.5 and later think by default, and the thinking counts against maxOutputTokens
+const thinks = (model: string) => /^gemini-(2\.5|[3-9])/.test(model);
 const KEPT = new Set(["type", "format", "description", "nullable", "enum", "items", "properties", "required"]);
 
 /** Gemini accepts only part of JSON Schema; anything else makes it refuse the whole request. */
@@ -44,7 +46,7 @@ export const geminiAdapter: Adapter = {
           ],
         },
       ],
-      generationConfig: { maxOutputTokens: req.maxTokens },
+      generationConfig: { maxOutputTokens: req.maxTokens + (thinks(model) ? THINKING_ROOM : 0) },
       ...(req.tools?.length && {
         tools: [
           {
@@ -65,6 +67,7 @@ export const geminiAdapter: Adapter = {
       text: parts.map((p) => p.text ?? "").join(""),
       toolCalls: parts.filter((p) => p.functionCall).map((p) => ({ name: p.functionCall!.name, args: p.functionCall!.args ?? {} })),
       usage: { input: b.usageMetadata?.promptTokenCount ?? 0, output: b.usageMetadata?.candidatesTokenCount ?? 0 },
+      truncated: b.candidates?.[0]?.finishReason === "MAX_TOKENS",
     };
   },
 };

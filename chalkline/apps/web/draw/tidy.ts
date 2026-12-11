@@ -15,8 +15,9 @@ export type Resize = "stretch" | "uniform" | "none";
 /** Scale by (sx, sy) about the shape's own top-left, then move by (dx, dy). */
 export type Change = { dx: number; dy: number; sx: number; sy: number };
 
+/** No visible change: shapes sit on whole pixels, so a move under half of one rounds back to where it was. */
 export function isIdentity(c: Change): boolean {
-  return c.dx === 0 && c.dy === 0 && c.sx === 1 && c.sy === 1;
+  return Math.abs(c.dx) < 0.5 && Math.abs(c.dy) < 0.5 && Math.abs(c.sx - 1) < 1e-6 && Math.abs(c.sy - 1) < 1e-6;
 }
 
 /** What each shape has to do for the ops to hold, applied in order. */

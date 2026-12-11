@@ -5,7 +5,8 @@ import { mockGenerate } from "./adapters/mock";
 
 export type LLM = { generate(req: GenerateRequest): Promise<Generation> };
 
-const GENERATE_TIMEOUT_MS = 30_000;
+// a big drawing is minutes of output on a slow model, and nothing arrives until it is done
+const GENERATE_TIMEOUT_MS = 120_000;
 
 export function toolJsonSchema(tool: Tool): object {
   const { $schema, ...schema } = z.toJSONSchema(tool.schema) as Record<string, unknown>;
@@ -24,11 +25,15 @@ export function createLLM(cfg: AdapterConfig & { provider: Provider; fetch?: Fet
         fetch: cfg.fetch,
         signal: req.signal,
       });
+      let answer: Generation;
       try {
-        return adapter.parse(body);
+        answer = adapter.parse(body);
       } catch {
         throw new ProviderError(`${PROVIDER_NAMES[provider]} sent a reply ChalkLine could not read`, 502);
       }
+      // a cut-off answer is missing its end, and its last tool call is half written
+      if (answer.truncated) throw new ProviderError("The model ran out of room before it finished - ask for less, or try another model in AI keys", 422);
+      return answer;
     },
   };
 }

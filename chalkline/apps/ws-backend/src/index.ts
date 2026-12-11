@@ -546,8 +546,8 @@ async function handle(client: Client, raw: Buffer) {
             if (!requireRoom(client, roomId, seq)) return;
             const strokeId = message.strokeId ?? null;
             // Credited to ChalkLine AI only with a valid ticket for this exact
-            // shape. A bad one never refuses the shape - the sender keeps it.
-            const author = message.ticket && isGeneratedBy(message.ticket, { owner: userId, roomId, shapeId: id })
+            // shape, as generated. A bad one never refuses the shape - the sender keeps it.
+            const author = message.ticket && isGeneratedBy(message.ticket, { owner: userId, roomId, shapeId: id, shape })
                 ? AI_USER_ID
                 : userId;
 

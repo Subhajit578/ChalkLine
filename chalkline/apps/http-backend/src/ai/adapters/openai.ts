@@ -1,6 +1,8 @@
-import type { Adapter, ToolCall } from "../types";
+import { THINKING_ROOM, type Adapter, type ToolCall } from "../types";
 
 const OPENAI = "https://api.openai.com/v1";
+// o1, o3, gpt-5…: their reasoning is billed against max_completion_tokens
+const thinks = (model: string) => /^(o\d|gpt-5)/.test(model);
 
 /** OpenAI, and anything that speaks its API (Ollama, LiteLLM, vLLM) when given a base URL. */
 export function openaiAdapter(compatible: boolean): Adapter {
@@ -20,7 +22,7 @@ export function openaiAdapter(compatible: boolean): Adapter {
       body: {
         model,
         // newer OpenAI models refuse max_tokens; compatible servers mostly only know max_tokens
-        ...(compatible ? { max_tokens: req.maxTokens } : { max_completion_tokens: req.maxTokens }),
+        ...(compatible ? { max_tokens: req.maxTokens } : { max_completion_tokens: req.maxTokens + (thinks(model) ? THINKING_ROOM : 0) }),
         messages: [
           { role: "system", content: req.system },
           {
@@ -43,7 +45,7 @@ export function openaiAdapter(compatible: boolean): Adapter {
     }),
 
     parse: (b) => {
-      const message = b.choices[0].message;
+      const { message, finish_reason } = b.choices[0];
       const toolCalls: ToolCall[] = (message.tool_calls ?? []).map((c: { function: { name: string; arguments: string } }) => {
         let args: unknown;
         try {
@@ -57,6 +59,7 @@ export function openaiAdapter(compatible: boolean): Adapter {
         text: message.content ?? "",
         toolCalls,
         usage: { input: b.usage?.prompt_tokens ?? 0, output: b.usage?.completion_tokens ?? 0 },
+        truncated: finish_reason === "length",
       };
     },
   };

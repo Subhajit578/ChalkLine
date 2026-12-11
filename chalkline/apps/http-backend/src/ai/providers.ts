@@ -49,9 +49,16 @@ export async function send(
   const name = PROVIDER_NAMES[provider];
   const doFetch = opts.fetch ?? fetch;
   for (let attempt = 1; ; attempt++) {
+    const timeout = AbortSignal.timeout(opts.timeoutMs);
+    // why a call stopped short, if it did: the browser gave up, or the provider was too slow
+    const stopped = () =>
+      opts.signal?.aborted
+        ? new ProviderError("The request was cancelled", 499)
+        : timeout.aborted
+          ? new ProviderError(`${name} took too long to answer - try again`, 504)
+          : null;
     let res: Response;
     try {
-      const timeout = AbortSignal.timeout(opts.timeoutMs);
       res = await doFetch(req.url, {
         method: req.method ?? "GET",
         headers: { ...req.headers, ...(req.body !== undefined && { "Content-Type": "application/json" }) },
@@ -59,8 +66,7 @@ export async function send(
         signal: opts.signal ? AbortSignal.any([timeout, opts.signal]) : timeout,
       });
     } catch {
-      if (opts.signal?.aborted) throw new ProviderError("The request was cancelled", 499);
-      throw new ProviderError(`Couldn't reach ${name} - try again`, 502);
+      throw stopped() ?? new ProviderError(`Couldn't reach ${name} - try again`, 502);
     }
     if (res.status >= 500 && attempt === 1) {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -73,7 +79,7 @@ export async function send(
     try {
       return await res.json();
     } catch {
-      throw new ProviderError(`${name} sent a reply ChalkLine could not read`, 502);
+      throw stopped() ?? new ProviderError(`${name} sent a reply ChalkLine could not read`, 502);
     }
   }
 }

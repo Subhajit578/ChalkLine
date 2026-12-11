@@ -269,9 +269,16 @@ async function main() {
     r = await api("GET", "/rooms", { token: gen.ticket });
     check("ai: a ticket does not work as a session token", r.status === 401, show(r));
 
+    // moved by a whole offset, as the browser moves a drawing to a clear spot: still the AI's
+    const moved = ({ type, data }) => ({
+      type,
+      data: data.points
+        ? { ...data, points: data.points.map((p) => ({ x: p.x + 437, y: p.y - 91 })) }
+        : { ...data, x: data.x + 437, y: data.y - 91 },
+    });
     let seq = 100;
-    for (const { id, type, data } of gen.shapes) {
-      a.send({ type: "shape", roomId, id, shape: { type, data }, ticket: gen.ticket, seq: ++seq });
+    for (const shape of gen.shapes) {
+      a.send({ type: "shape", roomId, id: shape.id, shape: moved(shape), ticket: gen.ticket, seq: ++seq });
       await a.next((m) => m.type === "ack" && m.seq === seq);
     }
     r = await b.next((m) => m.type === "shape" && m.id === gen.shapes[0].id);
@@ -280,7 +287,7 @@ async function main() {
     const people = async () => (await api("GET", `/people/${roomId}`, { token: A })).data?.people ?? [];
     const aiOf = (list) => list.find((p) => p.username === "ChalkLine AI");
     let list = await people();
-    check("ai: ChalkLine AI is listed as a contributor", aiOf(list)?.shapes === gen.shapes.length, show(list));
+    check("ai: ChalkLine AI is listed as a contributor, for shapes moved to a clear spot", aiOf(list)?.shapes === gen.shapes.length, show(list));
     const shapesOfB = (list) => list.find((p) => p.username === guestB.data.username)?.shapes;
 
     // B replays A's ticket for an id of a fresh generation: stored, but as B's own
@@ -296,8 +303,21 @@ async function main() {
       show(list)
     );
 
+    // A's own ticket, but the shape was changed on the way: stored as A's, not the AI's
+    const shapesOfA = (list) => list.find((p) => p.username === guestA.data.username)?.shapes ?? 0;
+    const shapesBefore = shapesOfA(list);
+    const recoloured = { type: other.shapes[2].type, data: { ...other.shapes[2].data, color: "red" } };
+    a.send({ type: "shape", roomId, id: other.shapes[2].id, shape: recoloured, ticket: other.ticket, seq: 202 });
+    await a.next((m) => m.type === "ack" && m.seq === 202);
+    list = await people();
+    check(
+      "ai: a generated shape changed before it is sent is credited to the sender",
+      aiOf(list)?.shapes === gen.shapes.length && shapesOfA(list) === shapesBefore + 1,
+      show(list)
+    );
+
     // undo: what Game.undoLastGeneration sends
-    a.send({ type: "delete_shapes", roomId, ids: gen.shapes.map((s) => s.id), seq: 300 });
+    a.send({ type: "delete_shapes", roomId, ids: [...gen.shapes.map((s) => s.id), other.shapes[2].id], seq: 300 });
     await a.next((m) => m.type === "ack" && m.seq === 300);
     list = await people();
     check("ai: once its shapes are undone, ChalkLine AI leaves the list", aiOf(list) === undefined, show(list));

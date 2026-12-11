@@ -4,6 +4,7 @@ import axios from "axios";
 import { ArrowUp, Loader2, Sparkles, X } from "lucide-react";
 import type { Game } from "@/draw/Game";
 import { aiDraw, aiTidy } from "@/draw/http";
+import type { Area } from "@/draw/placement";
 import type { Palette } from "@/draw/theme";
 import { listAiKeys } from "@/lib/aiKeys";
 import { errorMessage } from "@/lib/errors";
@@ -19,7 +20,8 @@ const EXAMPLES = {
 type Status =
   | { kind: "idle" }
   | { kind: "busy" }
-  | { kind: "done"; message: string; undoable: boolean }
+  // undoId: the AI action the message is about, which the Undo beside it takes back
+  | { kind: "done"; message: string; undoId: string | null }
   | { kind: "error"; message: string };
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
@@ -37,6 +39,7 @@ export function AiPanel({
   palette,
   selectionCount,
   bottom,
+  toolbar,
   onClose,
 }: {
   game: Game;
@@ -45,6 +48,8 @@ export function AiPanel({
   selectionCount: number;
   /** distance from the bottom of the window, to clear a toolbar docked there */
   bottom: number;
+  /** where the toolbar is on screen, so a new drawing is not put under it */
+  toolbar: Area | null;
   onClose: () => void;
 }) {
   const [text, setText] = useState("");
@@ -52,6 +57,7 @@ export function AiPanel({
   const [using, setUsing] = useState("");
   const [noKey, setNoKey] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const panel = useRef<HTMLElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const keyLink = useRef<HTMLAnchorElement>(null);
   const lastSent = useRef<string | null>(null);
@@ -97,6 +103,8 @@ export function AiPanel({
 
   async function send() {
     if (!canSend) return;
+    // a clicked Send would otherwise keep focus, and Backspace there deletes the selection on the board
+    field.current?.focus();
     const sent = text;
     const instruction = text.trim();
     const controller = new AbortController();
@@ -107,16 +115,13 @@ export function AiPanel({
       if (mode === "tidy") {
         const { ids, boxes } = game.tidyTarget();
         const { ops, rejected } = await aiTidy(roomId, instruction, boxes, controller.signal);
-        const moved = game.applyTidy(ops, ids);
-        setStatus(
-          moved > 0
-            ? { kind: "done", message: `Tidied ${count(moved, "shape")}${skipped(rejected)}`, undoable: true }
-            : { kind: "done", message: "They were already tidy", undoable: false }
-        );
+        const { count: moved, undoId } = game.applyTidy(ops, ids);
+        setStatus({ kind: "done", message: moved > 0 ? `Tidied ${count(moved, "shape")}${skipped(rejected)}` : "They were already tidy", undoId });
       } else {
         const result = await aiDraw(roomId, instruction, controller.signal);
-        game.applyGeneration(result);
-        setStatus({ kind: "done", message: `Drew ${count(result.shapes.length, "shape")}${skipped(result.rejected)}`, undoable: true });
+        const covered = [panel.current?.getBoundingClientRect(), toolbar].filter((area): area is Area => area != null);
+        const { count: drawn, undoId } = game.applyGeneration(result, covered);
+        setStatus({ kind: "done", message: `Drew ${count(drawn, "shape")}${skipped(result.rejected)}`, undoId });
       }
       lastSent.current = sent;
     } catch (err) {
@@ -155,11 +160,13 @@ export function AiPanel({
 
   return (
     <section
+      ref={panel}
       aria-label="Ask ChalkLine AI"
       onKeyDown={(e) => {
-        if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
-        // the panel's Escape, so the board's handler on window does not also clear the selection
+        // keys pressed in the panel are the panel's: the board listens on window, and would
+        // delete its selection on Backspace, clear it on Escape, or start a pan on Space
         e.stopPropagation();
+        if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
         if (busy) abort.current?.abort();
         else close();
       }}
@@ -299,7 +306,14 @@ export function AiPanel({
             {status.kind === "busy" && (
               <>
                 Asking ChalkLine AI…
-                <button type="button" style={link} onClick={() => abort.current?.abort()}>
+                <button
+                  type="button"
+                  style={link}
+                  onClick={() => {
+                    abort.current?.abort();
+                    field.current?.focus();
+                  }}
+                >
                   Cancel
                 </button>
               </>
@@ -308,15 +322,16 @@ export function AiPanel({
             {status.kind === "done" && (
               <>
                 {status.message}
-                {status.undoable && (
+                {status.undoId && (
                   <>
                     {" · "}
                     <button
                       type="button"
                       style={link}
                       onClick={() => {
-                        game.undoLastGeneration();
-                        setStatus({ kind: "done", message: "Undone", undoable: false });
+                        const undone = game.undoGeneration(status.undoId!);
+                        setStatus({ kind: "done", message: undone ? "Undone" : "Nothing left to undo", undoId: null });
+                        field.current?.focus();
                       }}
                     >
                       Undo

@@ -225,12 +225,15 @@ export function Canvas({
     game?.setOnSelectionChange(setSelectionCount);
   }, [game]);
 
-  // "/" opens the AI panel, unless the key is being typed into a field
+  // "/" opens the AI panel, unless the key is being typed into a field or a dialog has the keyboard
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      // AltGr arrives as Ctrl+Alt on Windows, and is how some layouts type "/"
+      const modified = e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState("AltGraph"));
+      if (e.key !== "/" || modified || e.repeat || e.isComposing) return;
       const target = e.target as HTMLElement | null;
       if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
       e.preventDefault();
       setAiOpen(true);
     };
@@ -540,6 +543,7 @@ export function Canvas({
           selectionCount={selectionCount}
           // above a toolbar docked along the bottom
           bottom={toolbarRect && toolbarRect.width > toolbarRect.height && toolbarRect.top > size.h / 2 ? size.h - toolbarRect.top + 12 : 24}
+          toolbar={toolbarRect}
           onClose={() => setAiOpen(false)}
         />
       )}

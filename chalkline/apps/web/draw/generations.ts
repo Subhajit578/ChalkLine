@@ -12,21 +12,21 @@ import type { Shape } from "./Game";
 export type Generation = { id: string; shapeIds: string[] } | { id: string; before: Shape[] };
 
 /**
- * The newest action that still has shapes on the board, and the stack without
- * it. Actions whose shapes are all gone (deleted by hand, erased, or the board
- * cleared) are dropped on the way, so one undo always does something when
- * anything is left to undo.
+ * The newest action that still has shapes on the board (`id`, null when none
+ * has), and the stack without it. Actions whose shapes are all gone (deleted
+ * by hand, erased, or the board cleared) are dropped on the way, so one undo
+ * always does something when anything is left to undo.
  */
 export function popLive(
   stack: readonly Generation[],
   isLive: (id: string) => boolean
-): { stack: Generation[]; ids: string[]; restore: Shape[] } {
+): { stack: Generation[]; id: string | null; ids: string[]; restore: Shape[] } {
   const rest = [...stack];
   while (rest.length > 0) {
     const top = rest.pop()!;
     const ids = "shapeIds" in top ? top.shapeIds.filter(isLive) : [];
     const restore = "before" in top ? top.before.filter((shape) => isLive(shape.id)) : [];
-    if (ids.length > 0 || restore.length > 0) return { stack: rest, ids, restore };
+    if (ids.length > 0 || restore.length > 0) return { stack: rest, id: top.id, ids, restore };
   }
-  return { stack: rest, ids: [], restore: [] };
+  return { stack: rest, id: null, ids: [], restore: [] };
 }

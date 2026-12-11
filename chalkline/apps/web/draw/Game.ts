@@ -10,7 +10,7 @@ import { paintShapes } from "./scene";
 import { popLive, type Generation } from "./generations";
 import type { GenerationResult, TidyBox } from "./http";
 import { isIdentity, tidy, type Resize, type TidyOp } from "./tidy";
-import { clearSpot } from "./placement";
+import { clearSpot, freeArea, type Area } from "./placement";
 import {
   renderShapesToBlob,
   type BoardRender,
@@ -561,26 +561,40 @@ export class Game {
 
   /**
    * Put an AI generation on the board where the user is looking, moved aside
-   * if it would cover something already there, and bring it into view.
+   * if it would cover something already there, and bring all of it into view
+   * clear of `covered` (screen areas under the toolbar and the AI panel),
+   * zooming out if it is bigger than that. Returns how many shapes went down,
+   * and the id the AI panel's Undo takes back.
    *
    * Every shape goes through commitShape like a drawn one - broadcast first,
    * then stored - carrying the ticket so the server credits it to ChalkLine AI.
    * The ids came with the ticket, so they are kept; only the position moves.
    */
-  applyGeneration({ generationId, ticket, shapes }: GenerationResult) {
+  applyGeneration({ generationId, ticket, shapes }: GenerationResult, covered: Area[] = []): { count: number; undoId: string | null } {
     const box = boundsUnion(shapes);
-    if (!box) return;
+    if (!box) return { count: 0, undoId: null };
     const size = { width: box.right - box.left, height: box.bottom - box.top };
-    const spot = clearSpot(size, this.viewportCentreWorld(), this.existingShapes.map(boundsOf));
+    const free = freeArea(this.screenSize(), covered);
+    const middle = { x: (free.left + free.right) / 2, y: (free.top + free.bottom) / 2 };
+    const spot = clearSpot(size, toWorld(middle, this.camera), this.existingShapes.map(boundsOf));
     const dx = spot.x - (box.left + box.right) / 2;
     const dy = spot.y - (box.top + box.bottom) / 2;
     const placed = shapes.filter((shape) => !this.shapeIds.has(shape.id));
+    if (placed.length === 0) return { count: 0, undoId: null };
     for (const shape of placed) this.commitShape(translate(shape, dx, dy), ticket);
     this.setGenerations([...this.generations, { id: generationId, shapeIds: placed.map((s) => s.id) }]);
 
-    const view = visibleWorldBounds(this.screenSize(), this.camera);
-    const inView = spot.x - size.width / 2 >= view.left && spot.x + size.width / 2 <= view.right;
-    if (!inView) this.setCamera(cameraCentredOn(spot, this.screenSize(), this.camera.zoom));
+    const drawn = { left: spot.x - size.width / 2, top: spot.y - size.height / 2, right: spot.x + size.width / 2, bottom: spot.y + size.height / 2 };
+    const topLeft = toScreen({ x: drawn.left, y: drawn.top }, this.camera);
+    const bottomRight = toScreen({ x: drawn.right, y: drawn.bottom }, this.camera);
+    const inView = topLeft.x >= free.left && topLeft.y >= free.top && bottomRight.x <= free.right && bottomRight.y <= free.bottom;
+    if (!inView) {
+      const fit = cameraFitting(drawn, { width: free.right - free.left, height: free.bottom - free.top });
+      // zoomed out when it does not fit, never in: the user chose how close they are working
+      const zoom = Math.min(this.camera.zoom, fit?.zoom ?? this.camera.zoom);
+      this.setCamera({ zoom, scrollX: middle.x / zoom - spot.x, scrollY: middle.y / zoom - spot.y });
+    }
+    return { count: placed.length, undoId: generationId };
   }
 
   /** The selection as Tidy sends it: ids to apply the answer to, and each shape's type and box for the model. */
@@ -598,9 +612,10 @@ export class Game {
 
   /**
    * Apply Tidy's operations to the shapes that were selected when it was
-   * asked, for everyone, as one update. Returns how many shapes moved.
+   * asked, for everyone, as one update. Returns how many shapes moved, and
+   * the id the AI panel's Undo takes back.
    */
-  applyTidy(ops: TidyOp[], ids: string[]): number {
+  applyTidy(ops: TidyOp[], ids: string[]): { count: number; undoId: string | null } {
     const wanted = new Set(ids);
     const before = this.existingShapes.filter((s) => wanted.has(s.id));
     const changes = tidy(before.map((s) => ({ box: boundsOf(s), resize: resizeOf(s) })), ops);
@@ -614,10 +629,11 @@ export class Game {
       moved.push(shape);
       after.push(translate(sized, c.dx, c.dy));
     });
-    if (after.length === 0) return 0;
+    if (after.length === 0) return { count: 0, undoId: null };
+    const undoId = newId();
     this.updateShapes(after);
-    this.setGenerations([...this.generations, { id: newId(), before: moved }]);
-    return after.length;
+    this.setGenerations([...this.generations, { id: undoId, before: moved }]);
+    return { count: after.length, undoId };
   }
 
   /** Tell the room this tab is (or stopped) waiting on the AI. */
@@ -631,6 +647,13 @@ export class Game {
     this.setGenerations(stack);
     this.deleteShapes(ids);
     this.updateShapes(restore);
+  }
+
+  /** The AI panel's Undo: only the action its message is about, and only while that is still the newest. */
+  undoGeneration(id: string): boolean {
+    if (popLive(this.generations, (shapeId) => this.shapeIds.has(shapeId)).id !== id) return false;
+    this.undoLastGeneration();
+    return true;
   }
 
   /** Let React follow the camera, for a zoom readout and a reset control. */

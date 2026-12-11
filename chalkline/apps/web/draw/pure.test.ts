@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "./routing.ts";
 import { isDrawable } from "./shapeGuard.ts";
 import { rankPeople } from "./people.ts";
-import { clearOfToolbar, clearSpot } from "./placement.ts";
+import { clearOfToolbar, clearSpot, freeArea } from "./placement.ts";
 import { popLive } from "./generations.ts";
-import { tidy, type Box, type Resize, type TidyOp } from "./tidy.ts";
+import { isIdentity, tidy, type Box, type Resize, type TidyOp } from "./tidy.ts";
 
 test("simplifyStroke drops points on a straight run and keeps the ends", () => {
   const line = Array.from({ length: 200 }, (_, i) => ({ x: i, y: i * 2 }));
@@ -129,8 +129,9 @@ test("undo takes back the newest generation still on the board", () => {
   const first = popLive(stack, (id) => live.has(id));
   assert.deepEqual(first.ids, ["c"]);
   assert.deepEqual(first.stack.map((g) => g.id), ["g1"]);
+  assert.equal(first.id, "g2", "named, so the panel can tell it is still its own drawing");
   assert.deepEqual(popLive(first.stack, (id) => live.has(id)).ids, ["a"]);
-  assert.deepEqual(popLive([], () => true), { stack: [], ids: [], restore: [] });
+  assert.deepEqual(popLive([], () => true), { stack: [], id: null, ids: [], restore: [] });
   assert.equal(stack.length, 3, "the input stack is left alone");
 });
 
@@ -142,7 +143,7 @@ test("undo puts tidied shapes back, and still deletes what an earlier drawing ma
   ];
   const live = new Set(["a", "b"]);
   const first = popLive(stack, (id) => live.has(id));
-  assert.deepEqual(first, { stack: [stack[0]], ids: [], restore: [moved] });
+  assert.deepEqual(first, { stack: [stack[0]], id: "tidy", ids: [], restore: [moved] });
   assert.deepEqual(popLive(first.stack, (id) => live.has(id)).ids, ["a", "b"]);
 });
 
@@ -185,4 +186,23 @@ test("clearSpot keeps a free centre, steps right past what is there, and gives u
   assert.deepEqual(clearSpot(size, centre, []), centre);
   assert.deepEqual(clearSpot(size, centre, [box(-60, -60, 120, 120)]), { x: 160, y: 0 });
   assert.deepEqual(clearSpot(size, centre, [box(-1000, -1000, 100000, 2000)]), centre);
+});
+
+test("tidy calls a change under half a pixel no change: shapes sit on whole pixels", () => {
+  assert.ok(isIdentity({ dx: 1e-13, dy: -0.33, sx: 1 + 1e-12, sy: 1 }));
+  assert.equal(isIdentity({ dx: 0.6, dy: 0, sx: 1, sy: 1 }), false);
+  assert.equal(isIdentity({ dx: 0, dy: 0, sx: 1.01, sy: 1 }), false);
+  // shapes stored on whole pixels and already evenly spaced, the gaps a third of a pixel apart
+  const spaced = [box(0, 0, 100, 50), box(170, 0, 100, 50), box(341, 0, 100, 50), box(511, 0, 100, 50)];
+  assert.ok(tidy(spaced.map((b) => item(b)), [op("distribute", { axis: "horizontal" })]).every(isIdentity));
+});
+
+test("freeArea takes each bar off the side it sits on", () => {
+  const view = { width: 1000, height: 800 };
+  const topBar = box(300, 12, 400, 44);
+  const panel = box(240, 600, 520, 176);
+  const leftBar = box(12, 200, 44, 400);
+  assert.deepEqual(freeArea(view, []), { left: 0, top: 0, right: 1000, bottom: 800 });
+  assert.deepEqual(freeArea(view, [topBar, panel]), { left: 0, top: 56, right: 1000, bottom: 600 });
+  assert.deepEqual(freeArea(view, [leftBar, panel]), { left: 56, top: 0, right: 1000, bottom: 600 });
 });

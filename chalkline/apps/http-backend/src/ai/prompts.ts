@@ -11,7 +11,7 @@ export const DRAW_SYSTEM = [
   "connect: an arrow between two shapes you gave ids. Prefer it; the app draws it from edge to edge.",
   "add_arrow: an arrow between two points, only when no shape is at either end.",
   "Boxes are usually 160 by 70, with 60 to 100 pixels between them. Keep labels under four words. Flows read left to right or top to bottom.",
-  "Colours: ink, blue, green, amber, red, purple. Use ink unless a colour means something. Draw at most 60 shapes.",
+  "Colours: ink, blue, green, amber, red, purple. Use ink unless a colour means something. Draw at most 30 shapes and 30 arrows.",
 ].join("\n");
 
 export const TIDY_SYSTEM = [
