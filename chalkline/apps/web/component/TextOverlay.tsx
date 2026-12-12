@@ -2,9 +2,11 @@
 import { Point, LINE_HEIGHT } from "@/draw/renderer";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 export default function TextOverlay( {
-    at, color, fontSize, fontFamily, initialValue, onCommit, onCancel
+    at, width, color, fontSize, fontFamily, initialValue, onCommit, onCancel
 }: {
     at: Point; 
+    /** set for a box's or circle's words: `at` is then their centre, and lines wrap, centred, at this width */
+    width?: number;
     color: string;
     fontSize: number;
     fontFamily: string;
@@ -14,13 +16,19 @@ export default function TextOverlay( {
 }) {
     const textBox = useRef<HTMLTextAreaElement>(null);
     const finished = useRef(false);
+    const height = useRef(fontSize * LINE_HEIGHT);
     const fit = () => {
         const el = textBox.current;
         if (!el) return;
-        el.style.width = "0px";
         el.style.height = "0px";
-        el.style.width = `${el.scrollWidth + 2}px`; // +2 leaves room for the caret
+        if (width === undefined) {
+          el.style.width = "0px";
+          el.style.width = `${el.scrollWidth + 2}px`; // +2 leaves room for the caret
+        }
+        height.current = el.scrollHeight;
         el.style.height = `${el.scrollHeight}px`;
+        // a shape's words grow from their middle, as they are painted
+        if (width !== undefined) el.style.top = `${at.y - el.scrollHeight / 2}px`;
       };
     useEffect(() => {
       const el = textBox.current;
@@ -28,6 +36,8 @@ export default function TextOverlay( {
       fit();
       el?.setSelectionRange(el.value.length, el.value.length);
     }, []); 
+    // a zoom mid-edit changes the size: measure again, or the words are cut off
+    useEffect(() => fit(), [fontSize, width]);
     const finish = (commit: boolean) => {
         if(finished.current) return;
         finished.current = true;
@@ -50,7 +60,7 @@ export default function TextOverlay( {
           ref={textBox}
           rows={1}
           defaultValue={initialValue}
-          wrap="off"
+          wrap={width === undefined ? "off" : "soft"}
           spellCheck={false}
           onInput={fit}
           onKeyDown={handleKeyDown}
@@ -59,8 +69,10 @@ export default function TextOverlay( {
           onMouseDown={(e) => e.stopPropagation()}
           style={{
             position: "absolute",
-            left: at.x,
-            top: at.y,
+            left: width === undefined ? at.x : at.x - width / 2,
+            top: width === undefined ? at.y : at.y - height.current / 2,
+            width,
+            textAlign: width === undefined ? undefined : "center",
             zIndex: 10,
             minWidth: "2ch",
             margin: 0,
@@ -71,7 +83,9 @@ export default function TextOverlay( {
             background: "transparent",
             resize: "none",
             overflow: "hidden",
-            whiteSpace: "pre",
+            whiteSpace: width === undefined ? "pre" : "pre-wrap",
+            // a word wider than the shape breaks, as paint breaks it
+            overflowWrap: width === undefined ? undefined : "anywhere",
             color,
             caretColor: color,
             fontSize,

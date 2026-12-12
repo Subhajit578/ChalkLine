@@ -4,13 +4,15 @@ import type { OutgoingMessage, RoomConnection, ServerMessage } from "./connectio
 import { isDrawable } from "./shapeGuard";
 import { imageUrl, uploadImage, unsupportedReason, UploadError } from "./images";
 import { DEFAULT_COLOR, resolveColor, THEMES, type ThemeName } from "./theme";
-import { SELECT_TOLERANCE, ERASER_RADIUS, ShapeRenderer, type Point } from "./renderer";
+import { SELECT_TOLERANCE, ERASER_RADIUS, DEFAULT_FONT_SIZE, LINE_HEIGHT, ShapeRenderer, type Point } from "./renderer";
+import { labelArea, minLabelWidth, type Labelled } from "./labels";
 import { circleFromDrag, elbowPoints, RECT_KINDS, simplifyStroke, straightPoints, type RectKind } from "./routing";
 import { paintShapes } from "./scene";
 import { popLive, type Generation } from "./generations";
 import type { GenerationResult, TidyBox } from "./http";
 import { isIdentity, tidy, type Resize, type TidyOp } from "./tidy";
 import { clearSpot, freeArea, type Area } from "./placement";
+import { follow, followersOf, type Follower } from "./follow";
 import {
   renderShapesToBlob,
   type BoardRender,
@@ -101,14 +103,16 @@ const MAX_BACKLOG = 5000;
  * of points, so hit-testing and transforms can be written once for all three.
  */
 export type Shape =
-  // `kind` draws a different outline in the same geometry; absent is the plain shape
-  | { type: "rect"; x: number; y: number; width: number; height: number; color: string; id: string; kind?: RectKind }
-  | { type: "circle"; centerX: number; centerY: number; radius: number; color: string; id: string; kind?: "sphere" }
+  // `kind` draws a different outline in the same geometry; absent is the plain shape.
+  // `label` is the words inside, laid out by draw/labels.ts
+  | { type: "rect"; x: number; y: number; width: number; height: number; color: string; id: string; kind?: RectKind; label?: string }
+  | { type: "circle"; centerX: number; centerY: number; radius: number; color: string; id: string; kind?: "sphere"; label?: string }
   | { type: "pencil"; points: Point[]; color: string; id: string  }
   // line and arrow are polylines: two points for a straight run, three for an
   // elbow. Identical shapes, so one is convertible to the other later.
-  | { type: "line"; points: Point[]; color: string; id: string }
-  | { type: "arrow"; points: Point[]; color: string; id: string }
+  // `dashed` only comes from the AI (sequence diagrams); nothing here sets it
+  | { type: "line"; points: Point[]; color: string; id: string; dashed?: boolean }
+  | { type: "arrow"; points: Point[]; color: string; id: string; dashed?: boolean }
   // x,y is the top-left of the first line, matching the editor overlay's box.
   // Size and family are stored per shape: they cannot be recovered from the
   // string later, and export and hit-testing will both need them.
@@ -137,7 +141,8 @@ type RemoteStroke = { color: string; points: Point[]; seenAt: number };
  * the board is panned or zoomed mid-edit. Sending a screen point here would
  * freeze the editor to where the board happened to be when it opened.
  */
-export type TextRequest = { at: Point; shape?: Extract<Shape, { type: "text" }> };
+/** A text to write or edit at `at`; with `box`, that box's or circle's words, centred on `at` and wrapped at `width`. */
+export type TextRequest = { at: Point; shape?: Extract<Shape, { type: "text" }>; box?: Labelled; width?: number };
 /* ────────────────────────────────────────────────────────────────────────────
  * Helpers
  * ──────────────────────────────────────────────────────────────────────────── */
@@ -331,6 +336,12 @@ export class Game {
    * no drag is in progress.
    */
   private dragOriginals: Map<string, Shape> = new Map();
+  /**
+   * The lines and arrows the drag or resize in progress takes along: those
+   * with an end on a box being moved. Read from the board when it starts;
+   * only consulted while dragOriginals or resizing says one is going on.
+   */
+  private followers: Follower[] = [];
   /**
    * The resize in progress, or null when no handle is being dragged.
    *
@@ -630,9 +641,13 @@ export class Game {
       after.push(translate(sized, c.dx, c.dy));
     });
     if (after.length === 0) return { count: 0, undoId: null };
+    // their arrows go with them, in the same update, and come back with them on Undo
+    const trailing = follow(followersOf(this.existingShapes, new Set(after.map((s) => s.id)), boundsOf), after, boundsOf);
+    const trailed = new Set(trailing.map((s) => s.id));
+    const undo = [...moved, ...this.existingShapes.filter((s) => trailed.has(s.id))];
     const undoId = newId();
-    this.updateShapes(after);
-    this.setGenerations([...this.generations, { id: undoId, before: moved }]);
+    this.updateShapes([...after, ...trailing]);
+    this.setGenerations([...this.generations, { id: undoId, before: undo }]);
     return { count: after.length, undoId };
   }
 
@@ -1427,7 +1442,8 @@ export class Game {
           if (!data || this.dragOriginals.has(current.id) || this.resizing?.originals.has(current.id)) {
             continue;
           }
-          const next = { ...current, ...data, id: current.id, type: current.type };
+          // whole, as the server stores it: merged, a label someone removed would stay on this screen
+          const next = { ...data, id: current.id, type: current.type };
           // skip geometry that doesn't fit the shape's type
           if (!isDrawable(next)) continue;
           this.existingShapes[i] = next;
@@ -1759,6 +1775,7 @@ export class Game {
         this.dragOriginals.set(shape.id, structuredClone(shape));
       }
     }
+    this.followers = followersOf(this.existingShapes, new Set(this.dragOriginals.keys()), boundsOf);
   }
 
    deleteShape(id: string) {
@@ -1806,6 +1823,35 @@ export class Game {
   endTextEdit() {
     this.editingId = null;
     this.requestPaint();
+  }
+
+  /**
+   * Open the editor on a box's or circle's words: a double click with any tool
+   * but the text tool and the eraser, or Enter with that one shape selected.
+   * The text tool keeps making free text, so a note can still go inside a box.
+   */
+  private editLabelOf(box: Labelled) {
+    const lineHeight = DEFAULT_FONT_SIZE * LINE_HEIGHT;
+    const area = labelArea(box, 1, lineHeight);
+    this.editingId = box.id;
+    this.requestPaint(); // its words hide while the editor shows them
+    // wrapped where paint wraps them: a shape too small for a line still gets a few characters
+    this.onTextRequest?.({ at: { x: area.cx, y: area.cy }, box, width: Math.max(area.width, minLabelWidth(lineHeight)) });
+  }
+
+  /** Save a box's or circle's words; empty removes them. */
+  editLabel(id: string, text: string) {
+    this.editingId = null;
+    const shape = this.existingShapes.find((s) => s.id === id);
+    const label = text.trim();
+    if (!shape || (shape.type !== "rect" && shape.type !== "circle") || (shape.label ?? "") === label) {
+      this.requestPaint();
+      return;
+    }
+    const next: Labelled = { ...shape };
+    if (label) next.label = label;
+    else delete next.label;
+    this.updateShape(next);
   }
 
   /**
@@ -2062,6 +2108,7 @@ export class Game {
           anchor: { x: opposite.x, y: opposite.y },
           bounds: selectionBox,
         };
+        this.followers = followersOf(this.existingShapes, new Set(originals.keys()), boundsOf);
         this.requestPaint();
         return;
       }
@@ -2148,7 +2195,8 @@ export class Game {
     // With any other tool, a double click on a shape picks it up: reaching for
     // something you can already see should not require finding the right tool
     // first. The same two tests the select tool uses, so a double click grabs
-    // exactly what a click with that tool would have.
+    // exactly what a click with that tool would have. A box or circle also
+    // opens its words for editing.
     //
     // The eraser is excluded - its first click has already deleted whatever
     // was there, and selecting the next thing underneath would be a surprise.
@@ -2165,6 +2213,7 @@ export class Game {
     this.canvas.style.cursor = "default";
     this.onToolChange?.("select");
     this.requestPaint();
+    if (hit.type === "rect" || hit.type === "circle") this.editLabelOf(hit);
   };
 
   /**
@@ -2207,10 +2256,9 @@ export class Game {
         if (at.x !== this.start.x || at.y !== this.start.y) {
           const { originals, corner, anchor, bounds } = resizing;
           const { sx, sy, uniform } = scaleFactors(bounds, corner, anchor, this.pointOf(e));
-          // the whole selection in one message, however large it is
-          this.updateShapes(
-            [...originals.values()].map((o) => scale(o, anchor, sx, sy, uniform))
-          );
+          const resized = [...originals.values()].map((o) => scale(o, anchor, sx, sy, uniform));
+          // the whole selection and the arrows it takes along in one message, however large it is
+          this.updateShapes([...resized, ...follow(this.followers, resized, boundsOf)]);
         }
         return;
       }
@@ -2232,8 +2280,9 @@ export class Game {
       // a click that selected without moving: nothing to broadcast, and a
       // write per click would be a row update for every selection
       if (dragged.size > 0 && (dx !== 0 || dy !== 0)) {
-        // the whole selection in one message, however large it is
-        this.updateShapes([...dragged.values()].map((o) => translate(o, dx, dy)));
+        const moved = [...dragged.values()].map((o) => translate(o, dx, dy));
+        // the whole selection and the arrows it takes along in one message, however large it is
+        this.updateShapes([...moved, ...follow(this.followers, moved, boundsOf)]);
       }
       // select never builds a shape, so it stops before the chain below
       return;
@@ -2419,7 +2468,7 @@ export class Game {
         resized.push(scale(original, anchor, sx, sy, uniform));
       }
       // local only - the new geometry goes out once, on mouseup
-      this.applyShapes(resized);
+      this.applyShapes([...resized, ...follow(this.followers, resized, boundsOf)]);
       return;
     }
 
@@ -2433,7 +2482,7 @@ export class Game {
       for (const original of this.dragOriginals.values()) {
         moved.push(translate(original, dx, dy));
       }
-      this.applyShapes(moved);
+      this.applyShapes([...moved, ...follow(this.followers, moved, boundsOf)]);
       return;
     }
 
@@ -2494,6 +2543,14 @@ export class Game {
       } else if(key === "Escape") {
         this.selectedIds.clear();
         this.repaint()
+      } else if (key === "Enter" && this.selectedIds.size === 1) {
+        // the keyboard's way to a shape's words, as a double click is the mouse's
+        const [id] = this.selectedIds;
+        const shape = this.existingShapes.find((s) => s.id === id);
+        if (shape?.type === "rect" || shape?.type === "circle") {
+          e.preventDefault();
+          this.editLabelOf(shape);
+        }
       }
     }
   }

@@ -1,6 +1,20 @@
 import type { Shape } from "./Game";
-import type { ShapeRenderer } from "./renderer";
+import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, LINE_HEIGHT, type ShapeRenderer } from "./renderer";
 import { boundsOf } from "./hitTest";
+import { labelLayout, type Labelled } from "./labels";
+
+// laid out once per shape: shapes are never mutated, so a changed one is a new object
+const layouts = new WeakMap<Labelled, ReturnType<typeof labelLayout>>();
+
+/** A box's or circle's words, in ink whatever its colour. */
+function paintLabel(renderer: ShapeRenderer, shape: Labelled, ink: string) {
+  let layout = layouts.get(shape);
+  if (!layout) {
+    layout = labelLayout(shape, (text) => renderer.measure(text, DEFAULT_FONT_SIZE, DEFAULT_FONT_FAMILY), DEFAULT_FONT_SIZE * LINE_HEIGHT);
+    layouts.set(shape, layout);
+  }
+  renderer.lines(layout.lines, layout.cx, layout.top, ink, DEFAULT_FONT_SIZE, DEFAULT_FONT_FAMILY);
+}
 
 /**
  * Turning a list of shapes into renderer calls. Once.
@@ -49,11 +63,10 @@ export type PaintOptions = {
   shade: string;
 
   /**
-   * A shape to leave unpainted.
-   *
-   * The live canvas hides the text shape that is currently open in the
-   * editor overlay, so the two do not show at once. Export passes nothing:
-   * there is no overlay in a PDF, and a hidden shape would be a hole.
+   * The shape whose words are open in the editor overlay, so the two do not
+   * show at once: a text shape is left unpainted, a box or circle keeps its
+   * outline. Export passes nothing: there is no overlay in a PDF, and a
+   * hidden shape would be a hole.
    */
   skipId?: string | null;
 
@@ -95,7 +108,9 @@ export function paintShapes(
 ) {
   const view = options.visible;
   for (const shape of shapes) {
-    if (shape.id === options.skipId) continue;
+    // the one whose words are being edited: a text is hidden, a box or circle keeps its outline
+    const editing = shape.id === options.skipId;
+    if (editing && shape.type !== "rect" && shape.type !== "circle") continue;
 
     if (view) {
       const b = boundsOf(shape);
@@ -115,18 +130,20 @@ export function paintShapes(
     switch (shape.type) {
       case "rect":
         renderer.rect(shape.x, shape.y, shape.width, shape.height, color, options.shade, shape.kind);
+        if (shape.label && !editing) paintLabel(renderer, shape, options.color("ink"));
         break;
       case "circle":
         renderer.circle(shape.centerX, shape.centerY, shape.radius, color, options.shade, shape.kind);
+        if (shape.label && !editing) paintLabel(renderer, shape, options.color("ink"));
         break;
       case "pencil":
         renderer.stroke(shape.points, color);
         break;
       case "line":
-        renderer.polyline(shape.points, color);
+        renderer.polyline(shape.points, color, shape.dashed);
         break;
       case "arrow":
-        renderer.arrow(shape.points, color);
+        renderer.arrow(shape.points, color, shape.dashed);
         break;
       case "text":
         renderer.text(shape.x, shape.y, shape.text, color, shape.fontSize, shape.fontFamily);

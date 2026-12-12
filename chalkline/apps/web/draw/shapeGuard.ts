@@ -11,6 +11,8 @@ import type { Shape } from "./Game";
  * Keep in step with SHAPE_DATA in packages/common/src/protocol.ts.
  */
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+// a box's or circle's words: optional, but text when present, since paint lays them out
+const words = (v: unknown): boolean => v === undefined || typeof v === "string";
 
 const point = (v: unknown): boolean =>
   typeof v === "object" && v !== null && num((v as { x?: unknown }).x) && num((v as { y?: unknown }).y);
@@ -22,9 +24,9 @@ export function isDrawable(value: unknown): value is Shape {
 
   switch (s.type) {
     case "rect":
-      return num(s.x) && num(s.y) && num(s.width) && num(s.height);
+      return num(s.x) && num(s.y) && num(s.width) && num(s.height) && words(s.label);
     case "circle":
-      return num(s.centerX) && num(s.centerY) && num(s.radius);
+      return num(s.centerX) && num(s.centerY) && num(s.radius) && words(s.label);
     case "pencil":
     case "line":
     case "arrow":

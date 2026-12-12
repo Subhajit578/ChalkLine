@@ -1,22 +1,11 @@
 import { LINE_HEIGHT, Point } from "./renderer";
 import { Shape } from "./Game";
-import { polygonOf } from "./routing";
+import { insidePolygon, polygonOf } from "./routing";
 
 /** The straight-edged outline of a rect shape's kind, or null when its box is its outline. */
 function cornersOf(shape: Extract<Shape, { type: "rect" }>): Point[] | null {
     const b = boundsOf(shape);
     return polygonOf(shape.kind, b.left, b.top, b.right - b.left, b.bottom - b.top);
-}
-
-/** Even-odd ray cast: whether `p` is inside the polygon. */
-function insidePolygon(p: Point, corners: Point[]): boolean {
-    let inside = false;
-    for (let i = 0, j = corners.length - 1; i < corners.length; j = i++) {
-        const a = corners[i]!;
-        const b = corners[j]!;
-        if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
-    }
-    return inside;
 }
 
 export type Bounds = { left: number; top: number; right: number; bottom: number };

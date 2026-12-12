@@ -180,12 +180,15 @@ test("tidy applies operations in order", () => {
   assert.deepEqual(changes.map((c) => [c.sx, c.sy, c.dx, c.dy]), [[2, 2, 0, 0], [1, 1, 0, -100]]);
 });
 
-test("clearSpot keeps a free centre, steps right past what is there, and gives up after its tries", () => {
+test("clearSpot keeps a free centre, steps right past what is there, and past the last thing in its row when nothing near is free", () => {
   const size = { width: 100, height: 100 };
   const centre = { x: 0, y: 0 };
   assert.deepEqual(clearSpot(size, centre, []), centre);
   assert.deepEqual(clearSpot(size, centre, [box(-60, -60, 120, 120)]), { x: 160, y: 0 });
-  assert.deepEqual(clearSpot(size, centre, [box(-1000, -1000, 100000, 2000)]), centre);
+  assert.deepEqual(clearSpot(size, centre, [box(-1000, -1000, 100000, 2000)]), { x: 99080, y: 0 });
+  // a busy row, 20px between boxes, and one far right but above it: past the row's end, wherever that is
+  const row = [...Array.from({ length: 30 }, (_, i) => box(-60 + 120 * i, -60, 100, 120)), box(50000, -500, 100, 100)];
+  assert.deepEqual(clearSpot(size, centre, row), { x: 3600, y: 0 });
 });
 
 test("tidy calls a change under half a pixel no change: shapes sit on whole pixels", () => {

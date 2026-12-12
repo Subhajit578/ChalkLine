@@ -256,12 +256,12 @@ async function main() {
     const gen = r.data;
     check(
       "ai: key → factory → validated tool calls → shapes and a ticket",
-      r.status === 200 && gen?.shapes?.length === 5 && typeof gen?.ticket === "string" && gen.usage?.output > 0,
+      r.status === 200 && gen?.shapes?.length === 3 && typeof gen?.ticket === "string" && gen.usage?.output > 0,
       show(r)
     );
     check(
-      "ai: the server centres labels and runs connectors between shapes",
-      gen?.shapes?.map((s) => s.type).join() === "rect,text,rect,text,arrow",
+      "ai: the server puts words inside their shapes and runs connectors between them",
+      gen?.shapes?.map((s) => s.data.label ?? s.type).join() === "Client,API,arrow",
       show(gen?.shapes)
     );
     r = await tidy(A);

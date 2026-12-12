@@ -325,7 +325,37 @@ test("the mock draws the diagram without a network", async () => {
   const answer = await createLLM({ provider: "mock", model: "mock-large", apiKey: "x" }).generate(ask);
   const { shapes, dropped } = toShapes(validateToolCalls(DRAW_TOOLS, answer.toolCalls).valid);
   assert.equal(dropped, 0);
-  assert.deepEqual(shapes.map((s) => s.type), ["rect", "text", "rect", "text", "arrow"]);
+  assert.deepEqual(shapes.map((s) => s.type), ["rect", "rect", "arrow"]);
+});
+
+test("asked for a flow, the mock draws a flowchart with a loop back", async () => {
+  const answer = await createLLM({ provider: "mock", model: "mock-large", apiKey: "x" }).generate({ ...ask, prompt: "a login flow" });
+  const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls);
+  const { shapes, dropped } = toShapes(valid);
+  assert.equal(rejected + dropped, 0);
+  const types = shapes.map((s) => s.type);
+  assert.deepEqual(["circle", "rect", "arrow", "text"].map((t) => types.filter((x) => x === t).length), [2, 3, 5, 2]);
+});
+
+test("asked for an org chart or a mind map, the mock draws a tree", async () => {
+  for (const [prompt, counts] of [["an org chart for a startup", [0, 7, 6]], ["a mind map of machine learning", [1, 9, 9]]] as const) {
+    const answer = await createLLM({ provider: "mock", model: "mock-large", apiKey: "x" }).generate({ ...ask, prompt });
+    const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls);
+    const { shapes, dropped } = toShapes(valid);
+    assert.equal(rejected + dropped, 0, prompt);
+    const types = shapes.map((s) => s.type);
+    assert.deepEqual(["circle", "rect", "line"].map((t) => types.filter((x) => x === t).length), counts, prompt);
+  }
+});
+
+test("asked for a sequence, the mock draws a checkout with dashed lifelines and replies", async () => {
+  const answer = await createLLM({ provider: "mock", model: "mock-large", apiKey: "x" }).generate({ ...ask, prompt: "a sequence diagram for checkout" });
+  const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls);
+  const { shapes, dropped } = toShapes(valid);
+  assert.equal(rejected + dropped, 0);
+  const of = (type: string) => shapes.filter((s) => s.type === type);
+  assert.deepEqual(["rect", "line", "arrow", "text"].map((t) => of(t).length), [4, 4, 7, 7]);
+  assert.deepEqual([of("line").filter((s) => s.data.dashed).length, of("arrow").filter((s) => s.data.dashed).length], [4, 3]);
 });
 
 test("mock-small ignores tools, like a model that cannot draw", async () => {

@@ -443,24 +443,30 @@ export function Canvas({
           second editor silently refuse to commit. */}
       {editing && (
         <TextOverlay
-          key={editing.shape?.id ?? `${editing.at.x}-${editing.at.y}`}
+          key={editing.box?.id ?? editing.shape?.id ?? `${editing.at.x}-${editing.at.y}`}
           // Recomputed from the world point on every camera change, so
           // panning or zooming mid-edit carries the editor with the board
           // rather than leaving it stranded over the wrong place.
           at={game ? game.worldToScreen(editing.at) : editing.at}
-          // an existing text keeps its own styling: editing must not restyle it
+          width={editing.width === undefined ? undefined : editing.width * camera.zoom}
+          // an existing text keeps its own styling: editing must not restyle it;
+          // a shape's words are always ink, as they are painted
           color={
-            editing.shape
+            editing.box
+              ? resolveColor("ink", theme)
+              : editing.shape
               ? resolveColor(editing.shape.color, theme)
               : palette.colors[selectedColor]
           }
           // the stored size is in world units; what is typed has to match
           // what will be painted, which is that size times the zoom
           fontSize={(editing.shape?.fontSize ?? DEFAULT_FONT_SIZE) * camera.zoom}
-          fontFamily={editing.shape?.fontFamily ?? selectedFont}
-          initialValue={editing.shape?.text}
+          fontFamily={editing.box ? DEFAULT_FONT_FAMILY : editing.shape?.fontFamily ?? selectedFont}
+          initialValue={editing.box?.label ?? editing.shape?.text}
           onCommit={(value) => {
-            if (editing.shape) {
+            if (editing.box) {
+              game?.editLabel(editing.box.id, value);
+            } else if (editing.shape) {
               // editText handles the empty case by deleting the shape
               game?.editText(editing.shape.id, value);
             } else if (value.trim() !== "") {

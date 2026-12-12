@@ -12,9 +12,13 @@ test("every shape the client draws is accepted", () => {
     { type: "circle", data: { centerX: 5, centerY: 5, radius: 9, color: "red" } },
     { type: "rect", data: { x: 1, y: 2, width: 30, height: 40, kind: "triangle" } },
     { type: "circle", data: { centerX: 5, centerY: 5, radius: 9, kind: "sphere" } },
+    { type: "rect", data: { x: 1, y: 2, width: 30, height: 40, kind: "rhombus", label: "Valid?\nYes" } },
+    { type: "circle", data: { centerX: 5, centerY: 5, radius: 9, label: "x".repeat(MAX_TEXT_LENGTH) } },
     { type: "pencil", data: { points: [{ x: 0, y: 0 }, { x: 3, y: 4 }], color: "blue" } },
     { type: "line", data: { points: [{ x: 0, y: 0 }, { x: 3, y: 4 }], color: "blue" } },
     { type: "arrow", data: { points: [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 3, y: 4 }] } },
+    { type: "line", data: { points: [{ x: 0, y: 0 }, { x: 0, y: 40 }], dashed: true } },
+    { type: "arrow", data: { points: [{ x: 0, y: 0 }, { x: 30, y: 0 }], dashed: false } },
     { type: "text", data: { x: 0, y: 0, text: "hi\nthere", fontSize: 20, fontFamily: "sans-serif", color: "ink" } },
     { type: "image", data: { x: 0, y: 0, width: 10, height: 10, hash: HASH, color: "ink" } },
   ];
@@ -34,6 +38,10 @@ test("shapes that would break a client's repaint are refused", () => {
     { type: "image", data: { x: 0, y: 0, width: 1, height: 1, hash: "../../etc/passwd" } },
     { type: "hexagon", data: {} },
     { type: "rect", data: { x: 1, y: 2, width: 3, height: 4, kind: "hexagon" } },
+    { type: "rect", data: { x: 1, y: 2, width: 3, height: 4, label: "" } },
+    { type: "rect", data: { x: 1, y: 2, width: 3, height: 4, label: 5 } },
+    { type: "circle", data: { centerX: 1, centerY: 2, radius: 3, label: "x".repeat(MAX_TEXT_LENGTH + 1) } },
+    { type: "line", data: { points: [{ x: 0, y: 0 }, { x: 0, y: 40 }], dashed: "yes" } },
     { type: "rect" },
   ];
   for (const body of poison) assert.equal(ok(shape(body)), false, JSON.stringify(body).slice(0, 80));

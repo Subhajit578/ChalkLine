@@ -1,5 +1,5 @@
 import { Handle } from "./hitTest";
-import { polygonOf, type RectKind } from "./routing";
+import { CYLINDER_CAP, polygonOf, type RectKind } from "./routing";
 export type Point = { x: number; y: number };
 
 /**
@@ -11,9 +11,8 @@ const CORNER_RADIUS = 12;
 
 /** Distance between the shading lines inside rectangles and circles, in world units. */
 const HATCH_GAP = 8;
-
-/** How deep a cylinder's top cap is, as a share of its width. AI labels sit below it (copied in http-backend's drawTools.ts). */
-const CYLINDER_CAP = 0.15;
+// a dashed line's dash and gap, in world units
+const DASH = [8, 6];
 
 /**
  * Gap between lines of a text shape, as a multiple of its font size.
@@ -432,9 +431,10 @@ export class ShapeRenderer {
     this.ctx.stroke();
     this.ctx.restore();
   }
-  arrow(points: Point[], color: string) {
+  arrow(points: Point[], color: string, dashed = false) {
     if (points.length < 2) return;
-    this.polyline(points, color);
+    // path puts the dash back, so the head stays solid
+    this.polyline(points, color, dashed);
     this.arrowhead(points[points.length - 2], points[points.length - 1], color);
   }
   stroke(points: Point[], color: string) {
@@ -470,11 +470,27 @@ export class ShapeRenderer {
     });
   }
 
+  /** Lines each centred on `cx`, the first with its top at `top`: the words inside a box or circle. */
+  lines(lines: string[], cx: number, top: number, color: string, fontSize: number, fontFamily: string) {
+    this.ctx.fillStyle = color;
+    this.ctx.font = `${fontSize}px ${fontFamily}`;
+    this.ctx.textBaseline = "top";
+    this.ctx.textAlign = "center";
+    lines.forEach((line, index) => this.ctx.fillText(line, cx, top + index * fontSize * LINE_HEIGHT));
+  }
+
+  /** How wide `text` is drawn at this size, in world units. */
+  measure(text: string, fontSize: number, fontFamily: string): number {
+    this.ctx.font = `${fontSize}px ${fontFamily}`;
+    return this.ctx.measureText(text).width;
+  }
+
   private path(
     points: Point[],
     color: string,
     width: number,
-    cornerRadius = 0
+    cornerRadius = 0,
+    dashed = false
   ) {
     if (points.length < 2) return;
     this.ctx.strokeStyle = color;
@@ -509,10 +525,13 @@ export class ShapeRenderer {
       }
     }
 
+    // in world units, so the dashes scale with the drawing; put back after, as line dash is sticky
+    this.ctx.setLineDash(dashed ? DASH : []);
     this.ctx.stroke();
+    this.ctx.setLineDash([]);
   }
-  polyline(points: Point[], color: string) {
-    this.path(points, color, 1, CORNER_RADIUS);
+  polyline(points: Point[], color: string, dashed = false) {
+    this.path(points, color, 1, CORNER_RADIUS, dashed);
   }
   private arrowhead(pointFrom: Point, pointTo: Point, color: string) {
     this.ctx.strokeStyle = color;

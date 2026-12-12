@@ -4,7 +4,7 @@ import type { Point } from "./renderer";
  * would leave a stub of a few pixels, which reads as a rendering glitch rather
  * than a deliberate corner.
  */
-const STRAIGHT_THRESHOLD = 8;
+export const STRAIGHT_THRESHOLD = 8;
 
 export function circleFromDrag(
   from: Point,
@@ -47,7 +47,10 @@ export const RECT_KINDS = ["rhombus", "parallelogram", "triangle", "cylinder"] a
 export type RectKind = (typeof RECT_KINDS)[number];
 
 /** How far a parallelogram's top edge is pushed right, as a share of its width (copied in http-backend's drawTools.ts). */
-const PARALLELOGRAM_SLANT = 0.25;
+export const PARALLELOGRAM_SLANT = 0.25;
+
+/** How deep a cylinder's top cap is, as a share of its width. Words sit below it (copied in http-backend's drawTools.ts). */
+export const CYLINDER_CAP = 0.15;
 
 /**
  * Corners of the straight-edged kinds, clockwise from the top, for a box
@@ -69,6 +72,17 @@ export function polygonOf(kind: RectKind | undefined, left: number, top: number,
   return null;
 }
 
+/** Even-odd ray cast: whether `p` is inside the polygon. */
+export function insidePolygon(p: Point, corners: Point[]): boolean {
+  let inside = false;
+  for (let i = 0, j = corners.length - 1; i < corners.length; j = i++) {
+    const a = corners[i]!;
+    const b = corners[j]!;
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
 /** A purely horizontal or vertical run from `from`, along whichever axis the drag mostly went. */
 export function straightPoints(from: Point, to: Point): Point[] {
   const end =
@@ -79,7 +93,7 @@ export function straightPoints(from: Point, to: Point): Point[] {
 }
 
 /** How far `p` is from the segment a-b. */
-function distanceToSegment(p: Point, a: Point, b: Point): number {
+export function distanceToSegment(p: Point, a: Point, b: Point): number {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const lengthSquared = dx * dx + dy * dy;

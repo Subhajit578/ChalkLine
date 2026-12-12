@@ -84,7 +84,8 @@ export function freeArea(view: { width: number; height: number }, bars: Area[]):
 /**
  * Where to centre a new drawing of `size`: on `centre` if that covers nothing
  * in `taken`, else the first clear spot stepping right by its own width plus
- * `gap`. Back to `centre` if none of the `tries` is clear.
+ * `gap`. If none of the `tries` is clear, just past the last thing in its
+ * row, so it never lands on anything.
  */
 export function clearSpot(
   size: { width: number; height: number },
@@ -102,5 +103,7 @@ export function clearSpot(
     const bottom = centre.y + size.height / 2 + margin;
     if (!taken.some((a) => a.left < right && left < a.right && a.top < bottom && top < a.bottom)) return { x, y: centre.y };
   }
-  return centre;
+  const [top, bottom] = [centre.y - size.height / 2 - margin, centre.y + size.height / 2 + margin];
+  const end = taken.reduce((r, a) => (a.top < bottom && top < a.bottom ? Math.max(r, a.right) : r), centre.x - size.width / 2 - margin);
+  return { x: end + margin + size.width / 2, y: centre.y };
 }
