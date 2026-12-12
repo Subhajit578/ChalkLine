@@ -7,7 +7,7 @@ import { isLoggedIn } from "../middleware";
 import { markKeyUsed, resolveModel } from "./keys";
 import { createLLM, validateToolCalls } from "./llm";
 import { ProviderError } from "./providers";
-import { DRAW_TOOLS, toShapes } from "./drawTools";
+import { allConnected, DRAW_TOOLS, toShapes } from "./drawTools";
 import { TIDY_TOOLS } from "./tidyTools";
 import { DRAW_SYSTEM, TIDY_SYSTEM, tidyPrompt } from "./prompts";
 import type { GenerateRequest } from "./types";
@@ -71,7 +71,7 @@ export function aiRoutes(limiter: RequestHandler): Router {
     const userId = req.userId!;
     await run(res, "draw that", async (signal) => {
       if (!(await isOnBoard(userId, roomId))) return res.status(404).send({ message: "Invalid Room Id" });
-      const answer = await ask(userId, { system: DRAW_SYSTEM, prompt, tools: DRAW_TOOLS, maxTokens: 4096, signal });
+      const answer = await ask(userId, { system: DRAW_SYSTEM, prompt, tools: DRAW_TOOLS, maxTokens: 4096, signal, finished: allConnected });
       const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls);
       const { shapes, dropped } = toShapes(valid);
       if (shapes.length === 0) {

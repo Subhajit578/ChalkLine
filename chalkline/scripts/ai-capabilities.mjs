@@ -83,7 +83,8 @@ async function check(provider, model) {
     const started = Date.now();
     try {
       const llm = createLLM({ provider, model, apiKey, fetch: recordingFetch });
-      const answer = await llm.generate({ system, prompt: probe.prompt, tools: probe.tools, images: probe.images, maxTokens: 1024 });
+      // one round: a probe records the model's first reply, not a later "done"
+      const answer = await llm.generate({ system, prompt: probe.prompt, tools: probe.tools, images: probe.images, maxTokens: 1024, finished: () => true });
       const validated = validateToolCalls(probe.tools ?? [], answer.toolCalls);
       if (probe.tools && validated.rejected > 0) strict = false;
       result[name] = probe.ok(answer, validated);

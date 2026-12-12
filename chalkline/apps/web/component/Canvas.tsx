@@ -3,10 +3,10 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -43,7 +43,7 @@ import {
   StickyNote as NoteIcon,
 } from "lucide-react";
 import { Game, TextRequest } from "@/draw/Game";
-import { nearestEdge, type Edge } from "@/draw/routing";
+import type { Edge } from "@/draw/routing";
 import TextOverlay from "./TextOverlay";
 import { makeNotice, ToastStack, type Notice } from "./Toast";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -52,6 +52,7 @@ import { StickyNote, wasNoteOpen } from "./StickyNote";
 import { clearOfToolbar } from "@/draw/placement";
 import { saveBoardAsPdf } from "@/lib/pdf";
 import { AiPanel } from "./AiPanel";
+import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
 import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONTS } from "@/draw/renderer";
 import type { ConnectionStatus, RoomConnection } from "@/draw/connection";
 import { useTheme } from "./ThemeProvider";
@@ -131,6 +132,10 @@ export function Canvas({
   const [gridOn, setGridOn] = useState(true);
   // where the toolbar sits, so the top-right corner can stay out from under it
   const [toolbarRect, setToolbarRect] = useState<DOMRect | null>(null);
+  const [cornerRect, setCornerRect] = useState<DOMRect | null>(null);
+  // where the AI panel was left, so it opens there again
+  const [aiDock, setAiDock] = useState<Dock | null>(null);
+  const aiAvoid = useMemo(() => [toolbarRect, cornerRect].filter((r): r is DOMRect => r !== null), [toolbarRect, cornerRect]);
   const [noteOpen, setNoteOpen] = useState(() => wasNoteOpen(roomId));
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -541,14 +546,16 @@ export function Canvas({
           roomId={roomId}
           palette={palette}
           selectionCount={selectionCount}
-          // above a toolbar docked along the bottom
-          bottom={toolbarRect && toolbarRect.width > toolbarRect.height && toolbarRect.top > size.h / 2 ? size.h - toolbarRect.top + 12 : 24}
+          viewport={size}
+          avoid={aiAvoid}
+          dock={aiDock}
+          onDock={setAiDock}
           toolbar={toolbarRect}
           onClose={() => setAiOpen(false)}
         />
       )}
 
-      <TopRightCorner avoid={toolbarRect}>
+      <TopRightCorner avoid={toolbarRect} onPlaced={setCornerRect}>
         <StickyNote roomId={roomId} open={noteOpen} onOpenChange={setNoteOpen} palette={palette} />
         <BoardPeople roomId={roomId} connection={connection} palette={palette} />
       </TopRightCorner>
@@ -591,7 +598,7 @@ export function Canvas({
  * board, each opening downwards from the corner's right edge. Moves out from
  * under the toolbar when it is docked over the corner.
  */
-function TopRightCorner({ avoid, children }: { avoid: DOMRect | null; children: ReactNode }) {
+function TopRightCorner({ avoid, onPlaced, children }: { avoid: DOMRect | null; onPlaced: (rect: DOMRect) => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [placed, setPlaced] = useState<CSSProperties>({});
 
@@ -606,6 +613,11 @@ function TopRightCorner({ avoid, children }: { avoid: DOMRect | null; children: 
     resized.observe(el);
     return () => resized.disconnect();
   }, [avoid]);
+
+  // where it ended up, so the AI panel can keep clear of it
+  useLayoutEffect(() => {
+    if (ref.current) onPlaced(ref.current.getBoundingClientRect());
+  }, [placed, onPlaced]);
 
   return (
     <div
@@ -693,68 +705,15 @@ function TopBar({
 }) {
   const { theme } = useTheme();
 
-  // Docked to an edge, never free-floating: a row along the top or bottom, a
-  // column down a side, `offset` px along that edge. Same buttons, same order.
-  const [dock, setDock] = useState<{ edge: Edge; offset: number }>({ edge: "top", offset: DOCK_MARGIN });
-  const [dragAt, setDragAt] = useState<{ x: number; y: number } | null>(null);
-  const barRef = useRef<HTMLDivElement>(null);
-  const grab = useRef({ dx: 0, dy: 0, x: 0, y: 0, lastX: 0, lastY: 0, w: 0, h: 0 });
-  const vertical = dock.edge === "left" || dock.edge === "right";
-
-  // Its length changes with orientation, so the offset can only be kept on
-  // screen once it is laid out - after a re-dock or a window resize.
-  useLayoutEffect(() => {
-    const r = barRef.current?.getBoundingClientRect();
-    if (!r || dragAt) return;
-    const length = vertical ? r.height : r.width;
-    const span = vertical ? window.innerHeight : window.innerWidth;
-    const offset = Math.max(DOCK_MARGIN, Math.min(dock.offset, span - length - DOCK_MARGIN));
-    if (offset !== dock.offset) setDock({ edge: dock.edge, offset });
-    else onPlaced(r);
-  }, [dock, dragAt, vertical, viewport.w, viewport.h, onPlaced]);
-
-  function onGripDown(e: ReactPointerEvent<HTMLButtonElement>) {
-    const r = barRef.current!.getBoundingClientRect();
-    grab.current = {
-      dx: e.clientX - r.left,
-      dy: e.clientY - r.top,
-      x: e.clientX,
-      y: e.clientY,
-      lastX: e.clientX,
-      lastY: e.clientY,
-      w: r.width,
-      h: r.height,
-    };
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDragAt({ x: r.left, y: r.top });
-  }
-  function onGripMove(e: ReactPointerEvent<HTMLButtonElement>) {
-    if (!dragAt) return;
-    const g = grab.current;
-    // Released where the page was not told, such as over the browser's own
-    // tabs or address bar: drop it where it was let go.
-    if (e.buttons === 0) return drop(g.lastX, g.lastY);
-    g.lastX = e.clientX;
-    g.lastY = e.clientY;
-    // Kept inside the window, so the grip can always be caught again even if
-    // a release is missed.
-    setDragAt({
-      x: Math.max(0, Math.min(e.clientX - g.dx, window.innerWidth - g.w)),
-      y: Math.max(0, Math.min(e.clientY - g.dy, window.innerHeight - g.h)),
-    });
-  }
-  function onGripUp(e: ReactPointerEvent<HTMLButtonElement>) {
-    drop(e.clientX, e.clientY);
-  }
-  function drop(x: number, y: number) {
-    if (!dragAt) return;
-    setDragAt(null);
-    const g = grab.current;
-    // a click, not a drag: near a corner the nearest edge would be a coin toss
-    if (Math.hypot(x - g.x, y - g.y) < 4) return;
-    const edge = nearestEdge(x, y, window.innerWidth, window.innerHeight);
-    setDock({ edge, offset: edge === "top" || edge === "bottom" ? dragAt.x : dragAt.y });
-  }
+  // a row along the top or bottom, a column down a side: same buttons, same order
+  const {
+    ref: barRef,
+    dock,
+    vertical,
+    dragging,
+    style: docked,
+    grip,
+  } = useDock<HTMLDivElement>({ initial: { edge: "top", offset: DOCK_MARGIN }, viewport, onPlaced });
   const palette = THEMES[theme];
   const iconProps = {
     color: palette.panelMuted,
@@ -795,16 +754,7 @@ function TopBar({
     <div
       ref={barRef}
       style={{
-        position: "fixed",
-        ...(dragAt
-          ? { left: dragAt.x, top: dragAt.y }
-          : dock.edge === "top"
-            ? { top: DOCK_MARGIN, left: dock.offset }
-            : dock.edge === "bottom"
-              ? { bottom: DOCK_MARGIN, left: dock.offset }
-              : dock.edge === "left"
-                ? { left: DOCK_MARGIN, top: dock.offset }
-                : { right: DOCK_MARGIN, top: dock.offset }),
+        ...docked,
         display: "flex",
         flexDirection: vertical ? "column" : "row",
         // every tool in a column is taller than a laptop screen, and in a row
@@ -829,24 +779,14 @@ function TopBar({
         type="button"
         aria-label="Move the toolbar: drag it to any edge, or press an arrow key"
         title="Drag to move the toolbar"
-        onPointerDown={onGripDown}
-        onPointerMove={onGripMove}
-        onPointerUp={onGripUp}
-        onPointerCancel={() => setDragAt(null)}
-        onKeyDown={(e) => {
-          const edge = ARROW_EDGE[e.key];
-          if (edge) {
-            e.preventDefault();
-            setDock({ edge, offset: dock.offset });
-          }
-        }}
+        {...grip}
         style={{
           display: "flex",
           padding: 2,
           background: "transparent",
           border: "none",
           color: palette.panelMuted,
-          cursor: dragAt ? "grabbing" : "grab",
+          cursor: dragging ? "grabbing" : "grab",
           touchAction: "none",
         }}
       >
@@ -1281,8 +1221,6 @@ function menuPosition(button: HTMLElement, edge: Edge): CSSProperties {
   return { right: window.innerWidth - r.left + gap, top: r.top };
 }
 
-const DOCK_MARGIN = 10;
-const ARROW_EDGE: Record<string, Edge> = { ArrowUp: "top", ArrowDown: "bottom", ArrowLeft: "left", ArrowRight: "right" };
 
 /** Runs across the bar: an upright rule in a row, a flat one in a column. */
 function Divider({ color, vertical }: { color: string; vertical: boolean }) {

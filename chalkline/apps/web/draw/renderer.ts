@@ -12,6 +12,9 @@ const CORNER_RADIUS = 12;
 /** Distance between the shading lines inside rectangles and circles, in world units. */
 const HATCH_GAP = 8;
 
+/** How deep a cylinder's top cap is, as a share of its width. AI labels sit below it (copied in http-backend's drawTools.ts). */
+const CYLINDER_CAP = 0.15;
+
 /**
  * Gap between lines of a text shape, as a multiple of its font size.
  *
@@ -373,7 +376,7 @@ export class ShapeRenderer {
       // a box with an elliptical cap top and bottom; the cap is flatter than
       // the width so it reads as seen from slightly above
       const rx = w / 2;
-      const ry = Math.min(h / 2, w * 0.15);
+      const ry = Math.min(h / 2, w * CYLINDER_CAP);
       const cx = left + rx;
       outline.moveTo(left, top + ry);
       outline.ellipse(cx, top + ry, rx, ry, 0, Math.PI, 0);

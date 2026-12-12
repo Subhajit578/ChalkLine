@@ -1,3 +1,5 @@
+import type { Edge } from "./routing";
+
 type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 
 /**
@@ -21,6 +23,46 @@ export function clearOfToolbar(
 }
 
 export type Area = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * Where a bar docked `offset` px along `edge` sits: on screen, and clear of
+ * each of `avoid` (the toolbar, the top-right corner). It slides along its
+ * edge to the nearest clear spot; when the edge has none, it moves in to sit
+ * just inside what is in the way. `inset` is its distance from the edge.
+ */
+export function dockSpot(
+  edge: Edge,
+  offset: number,
+  bar: { width: number; height: number },
+  view: { width: number; height: number },
+  margin: number,
+  avoid: Area[]
+): { offset: number; inset: number } {
+  const gap = 8;
+  const across = edge === "top" || edge === "bottom";
+  const [length, thick] = across ? [bar.width, bar.height] : [bar.height, bar.width];
+  const [span, depth] = across ? [view.width, view.height] : [view.height, view.width];
+  // each one's extent along the edge, and how far in from the edge it starts and ends
+  const parts = avoid.map((a) => ({
+    from: across ? a.left : a.top,
+    to: across ? a.right : a.bottom,
+    near: { top: a.top, bottom: view.height - a.bottom, left: a.left, right: view.width - a.right }[edge],
+    far: { top: a.bottom, bottom: view.height - a.top, left: a.right, right: view.width - a.left }[edge],
+  }));
+  const blocking = (at: number, inset: number) =>
+    parts.filter((p) => at < p.to + gap && p.from - gap < at + length && inset < p.far + gap && p.near - gap < inset + thick);
+  const at = Math.max(margin, Math.min(offset, span - length - margin));
+  const inTheWay = blocking(at, margin);
+  if (inTheWay.length === 0) return { offset: at, inset: margin };
+  const slid = parts
+    .flatMap((p) => [p.from - gap - length, p.to + gap])
+    .filter((o) => o >= margin && o <= span - length - margin && blocking(o, margin).length === 0)
+    .sort((p, q) => Math.abs(p - at) - Math.abs(q - at))[0];
+  if (slid !== undefined) return { offset: slid, inset: margin };
+  const inward = Math.max(...inTheWay.map((p) => p.far)) + gap;
+  // no clear spot on screen: it stays on its edge, under the toolbar
+  return { offset: at, inset: inward + thick <= depth - margin ? inward : margin };
+}
 
 /**
  * What is left of a `view` once bars along its edges (the toolbar, the AI

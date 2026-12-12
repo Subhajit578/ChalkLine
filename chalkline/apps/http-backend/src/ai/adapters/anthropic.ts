@@ -1,4 +1,4 @@
-import type { Adapter } from "../types";
+import { DONE, type Adapter } from "../types";
 
 const BASE = "https://api.anthropic.com/v1";
 const VERSION = "2023-06-01";
@@ -43,6 +43,22 @@ export const anthropicAdapter: Adapter = {
       toolCalls: blocks.filter((c) => c.type === "tool_use").map((c) => ({ name: c.name!, args: c.input })),
       usage: { input: b.usage?.input_tokens ?? 0, output: b.usage?.output_tokens ?? 0 },
       truncated: b.stop_reason === "max_tokens",
+    };
+  },
+
+  next: (request, b) => {
+    const body = request.body as { messages: unknown[] };
+    const calls = (b.content as { type: string; id: string }[]).filter((c) => c.type === "tool_use");
+    return {
+      ...request,
+      body: {
+        ...body,
+        messages: [
+          ...body.messages,
+          { role: "assistant", content: b.content },
+          { role: "user", content: calls.map((c) => ({ type: "tool_result", tool_use_id: c.id, content: DONE })) },
+        ],
+      },
     };
   },
 };

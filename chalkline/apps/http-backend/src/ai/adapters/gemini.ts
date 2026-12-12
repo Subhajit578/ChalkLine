@@ -1,4 +1,4 @@
-import { THINKING_ROOM, type Adapter } from "../types";
+import { DONE, THINKING_ROOM, type Adapter } from "../types";
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 // 2.5 and later think by default, and the thinking counts against maxOutputTokens
@@ -68,6 +68,24 @@ export const geminiAdapter: Adapter = {
       toolCalls: parts.filter((p) => p.functionCall).map((p) => ({ name: p.functionCall!.name, args: p.functionCall!.args ?? {} })),
       usage: { input: b.usageMetadata?.promptTokenCount ?? 0, output: b.usageMetadata?.candidatesTokenCount ?? 0 },
       truncated: b.candidates?.[0]?.finishReason === "MAX_TOKENS",
+    };
+  },
+
+  next: (request, b) => {
+    const body = request.body as { contents: unknown[] };
+    // sent back exactly as it came: thinking models refuse a turn whose thought signatures were dropped
+    const turn = b.candidates[0].content;
+    const calls = (turn.parts as { functionCall?: { id?: string; name: string } }[]).flatMap((p) => (p.functionCall ? [p.functionCall] : []));
+    return {
+      ...request,
+      body: {
+        ...body,
+        contents: [
+          ...body.contents,
+          turn,
+          { role: "user", parts: calls.map((c) => ({ functionResponse: { ...(c.id && { id: c.id }), name: c.name, response: { result: DONE } } })) },
+        ],
+      },
     };
   },
 };

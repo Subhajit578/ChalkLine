@@ -4,7 +4,7 @@ import { createLLM, validateToolCalls } from "./llm";
 import { ProviderError, send, type Fetch, type Provider } from "./providers";
 import { THINKING_ROOM } from "./types";
 import { geminiSchema } from "./adapters/gemini";
-import { DRAW_TOOLS, toShapes } from "./drawTools";
+import { allConnected, DRAW_TOOLS, toShapes } from "./drawTools";
 import openaiReplies from "./fixtures/openai.json";
 import anthropicReplies from "./fixtures/anthropic.json";
 import geminiReplies from "./fixtures/gemini.json";
@@ -22,7 +22,8 @@ function fakeFetch(reply: unknown, status = 200, seen: Seen[] = []): Fetch {
   }) as Fetch;
 }
 
-const ask = { system: "sys", prompt: "draw", tools: DRAW_TOOLS, maxTokens: 500 };
+// one round unless a test says otherwise: these check each provider's dialect, and the rounds have tests of their own
+const ask = { system: "sys", prompt: "draw", tools: DRAW_TOOLS, maxTokens: 500, finished: () => true };
 
 for (const provider of ["openai", "anthropic", "gemini"] as const) {
   test(`${provider}: tool calls come back in our shape`, async () => {
@@ -118,6 +119,129 @@ test("cancelling aborts the provider call itself", async () => {
   setTimeout(() => controller.abort(), 10);
   await assert.rejects(asked, (err: unknown) => err instanceof ProviderError && err.status === 499);
   assert.equal(signal?.aborted, true);
+});
+
+/** A fetch that answers each request with the next reply in turn, as a model does over rounds. */
+function turns(replies: unknown[], seen: Seen[] = [], statuses: number[] = []): Fetch {
+  return (async (url: string, init: RequestInit) => {
+    const i = seen.length;
+    seen.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) });
+    const reply = replies[Math.min(i, replies.length - 1)];
+    return new Response(JSON.stringify(reply), { status: statuses[i] ?? 200, headers: { "Content-Type": "application/json" } });
+  }) as Fetch;
+}
+
+type Call = { id: string; name: string; args: object };
+
+/** One reply holding these tool calls (or only text), shaped the way that provider sends it. */
+function replyWith(provider: "openai" | "anthropic" | "gemini", calls: Call[], usage: [number, number], text = ""): any {
+  if (provider === "anthropic") {
+    return {
+      content: [...(text ? [{ type: "text", text }] : []), ...calls.map((c) => ({ type: "tool_use", id: c.id, name: c.name, input: c.args }))],
+      stop_reason: calls.length ? "tool_use" : "end_turn",
+      usage: { input_tokens: usage[0], output_tokens: usage[1] },
+    };
+  }
+  if (provider === "openai") {
+    const tool_calls = calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args) } }));
+    return {
+      choices: [{ message: { role: "assistant", content: text || null, ...(calls.length && { tool_calls }) }, finish_reason: calls.length ? "tool_calls" : "stop" }],
+      usage: { prompt_tokens: usage[0], completion_tokens: usage[1] },
+    };
+  }
+  const parts = [...(text ? [{ text }] : []), ...calls.map((c) => ({ functionCall: { name: c.name, args: c.args }, thoughtSignature: `sig-${c.id}` }))];
+  return { candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: usage[0], candidatesTokenCount: usage[1] } };
+}
+
+// how Claude answered a pipeline request: boxes with ids, and the arrows held back for a second turn
+const BOXES: Call[] = [
+  { id: "c1", name: "add_rect", args: { id: "raw", x: 0, y: 0, width: 160, height: 70, color: "blue", label: "Raw data" } },
+  { id: "c2", name: "add_rect", args: { id: "store", x: 240, y: 0, width: 160, height: 70, color: "green", kind: "cylinder", label: "Vector store" } },
+];
+const ARROWS: Call[] = [{ id: "c3", name: "connect", args: { from: "raw", to: "store", color: "ink" } }];
+
+/** The conversation the second request must carry: the first one, the model's turn as it came, then each call answered. */
+const CARRIED_ON: Record<"openai" | "anthropic" | "gemini", (first: any, round1: any) => [string, unknown[]]> = {
+  anthropic: (first, round1) => [
+    "messages",
+    [...first.messages, { role: "assistant", content: round1.content }, { role: "user", content: BOXES.map((c) => ({ type: "tool_result", tool_use_id: c.id, content: "Done." })) }],
+  ],
+  openai: (first, round1) => [
+    "messages",
+    [...first.messages, { role: "assistant", content: null, tool_calls: round1.choices[0].message.tool_calls }, ...BOXES.map((c) => ({ role: "tool", tool_call_id: c.id, content: "Done." }))],
+  ],
+  // thought signatures and all: Gemini's thinking models refuse a turn without them
+  gemini: (first, round1) => [
+    "contents",
+    [...first.contents, round1.candidates[0].content, { role: "user", parts: BOXES.map((c) => ({ functionResponse: { name: c.name, response: { result: "Done." } } })) }],
+  ],
+};
+
+for (const provider of ["openai", "anthropic", "gemini"] as const) {
+  test(`${provider}: a model that holds its arrows back for a second turn still gets them drawn`, async () => {
+    const seen: Seen[] = [];
+    const round1 = replyWith(provider, BOXES, [100, 50]);
+    const fetch = turns([round1, replyWith(provider, ARROWS, [160, 20])], seen);
+    const answer = await createLLM({ provider, model: "m-1", apiKey: KEY, fetch }).generate({ ...ask, finished: allConnected });
+
+    assert.equal(seen.length, 2, "two rounds, and no third once every box has its arrow");
+    assert.deepEqual(answer.toolCalls.map((c) => c.name), ["add_rect", "add_rect", "connect"]);
+    assert.deepEqual(answer.usage, { input: 260, output: 70 });
+    const [key, conversation] = CARRIED_ON[provider](seen[0]!.body, round1);
+    assert.deepEqual(seen[1]!.body[key], conversation);
+    assert.deepEqual({ ...seen[1]!.body, [key]: null }, { ...seen[0]!.body, [key]: null }, "the rest of the request is unchanged");
+    const { shapes } = toShapes(validateToolCalls(DRAW_TOOLS, answer.toolCalls).valid);
+    assert.equal(shapes.filter((s) => s.type === "arrow").length, 1);
+  });
+}
+
+test("rounds stop when the model stops calling tools, and after eight at most", async () => {
+  const seen: Seen[] = [];
+  const fetch = turns([replyWith("anthropic", BOXES, [1, 1]), replyWith("anthropic", [], [1, 1], "All drawn.")], seen);
+  const answer = await createLLM({ provider: "anthropic", model: "m", apiKey: KEY, fetch }).generate({ ...ask, finished: undefined });
+  assert.equal(seen.length, 2);
+  assert.equal(answer.toolCalls.length, 2);
+  assert.equal(answer.text, "All drawn.");
+
+  const endless: Seen[] = [];
+  const capped = await createLLM({ provider: "anthropic", model: "m", apiKey: KEY, fetch: turns([replyWith("anthropic", BOXES, [1, 1])], endless) }).generate({
+    ...ask,
+    finished: undefined,
+  });
+  assert.equal(endless.length, 8);
+  assert.equal(capped.toolCalls.length, 16);
+});
+
+test("every round shares one deadline, so a slow model gets no new round once it has passed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const seen: Seen[] = [];
+  const reply = turns([replyWith("anthropic", BOXES, [1, 1])], seen);
+  // each answer takes 70 of the 120 seconds
+  const slow = (async (url: string, init: RequestInit) => {
+    t.mock.timers.tick(70_000);
+    return reply(url, init);
+  }) as Fetch;
+  const answer = await createLLM({ provider: "anthropic", model: "m", apiKey: KEY, fetch: slow }).generate({ ...ask, finished: undefined });
+  assert.equal(seen.length, 2);
+  assert.equal(answer.toolCalls.length, 4);
+});
+
+test("a later round that fails keeps what came before; a cancel is still a cancel", async () => {
+  const seen: Seen[] = [];
+  const failing = turns([replyWith("anthropic", BOXES, [1, 1]), { error: { message: "nope" } }], seen, [200, 400]);
+  const kept = await createLLM({ provider: "anthropic", model: "m", apiKey: KEY, fetch: failing }).generate({ ...ask, finished: allConnected });
+  assert.equal(seen.length, 2);
+  assert.deepEqual(kept.toolCalls.map((c) => c.name), ["add_rect", "add_rect"]);
+
+  const controller = new AbortController();
+  let calls = 0;
+  const cancelling = (async (_url: string, init: RequestInit) => {
+    if (++calls === 1) return new Response(JSON.stringify(replyWith("anthropic", BOXES, [1, 1])), { status: 200 });
+    controller.abort();
+    throw init.signal!.reason;
+  }) as unknown as Fetch;
+  const asked = createLLM({ provider: "anthropic", model: "m", apiKey: KEY, fetch: cancelling }).generate({ ...ask, finished: allConnected, signal: controller.signal });
+  await assert.rejects(asked, (err: unknown) => err instanceof ProviderError && err.status === 499);
 });
 
 test("each provider's request is in its own dialect", async () => {

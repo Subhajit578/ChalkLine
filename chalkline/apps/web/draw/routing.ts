@@ -46,7 +46,7 @@ export function elbowPoints(from: Point, to: Point): Point[] {
 export const RECT_KINDS = ["rhombus", "parallelogram", "triangle", "cylinder"] as const;
 export type RectKind = (typeof RECT_KINDS)[number];
 
-/** How far a parallelogram's top edge is pushed right, as a share of its width. */
+/** How far a parallelogram's top edge is pushed right, as a share of its width (copied in http-backend's drawTools.ts). */
 const PARALLELOGRAM_SLANT = 0.25;
 
 /**

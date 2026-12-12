@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "./routing.ts";
 import { isDrawable } from "./shapeGuard.ts";
 import { rankPeople } from "./people.ts";
-import { clearOfToolbar, clearSpot, freeArea } from "./placement.ts";
+import { clearOfToolbar, clearSpot, dockSpot, freeArea } from "./placement.ts";
 import { popLive } from "./generations.ts";
 import { isIdentity, tidy, type Box, type Resize, type TidyOp } from "./tidy.ts";
 
@@ -205,4 +205,28 @@ test("freeArea takes each bar off the side it sits on", () => {
   assert.deepEqual(freeArea(view, []), { left: 0, top: 0, right: 1000, bottom: 800 });
   assert.deepEqual(freeArea(view, [topBar, panel]), { left: 0, top: 56, right: 1000, bottom: 600 });
   assert.deepEqual(freeArea(view, [leftBar, panel]), { left: 56, top: 0, right: 1000, bottom: 600 });
+});
+
+test("dockSpot keeps a docked bar on screen, and slides it along its edge past the toolbar", () => {
+  const view = { width: 1000, height: 800 };
+  const panel = { width: 520, height: 130 };
+  const topBar = box(10, 10, 600, 46);
+  assert.deepEqual(dockSpot("bottom", 240, panel, view, 10, [topBar]), { offset: 240, inset: 10 }, "nothing in the way");
+  assert.deepEqual(dockSpot("bottom", 900, panel, view, 10, []), { offset: 470, inset: 10 }, "kept on screen");
+  const leftBar = box(10, 10, 46, 700);
+  assert.deepEqual(dockSpot("bottom", 10, panel, view, 10, [leftBar]), { offset: 64, inset: 10 }, "just past a toolbar down the side");
+});
+
+test("dockSpot sits a bar just inside the toolbar when its edge has no room, or stays put when nothing would be clear", () => {
+  const view = { width: 1000, height: 800 };
+  const panel = { width: 520, height: 130 };
+  // the toolbar fills the bottom: the panel sits 8 above it
+  assert.deepEqual(dockSpot("bottom", 240, panel, view, 10, [box(10, 744, 900, 46)]), { offset: 240, inset: 64 });
+  // a side panel beside a toolbar down the same side
+  assert.deepEqual(dockSpot("left", 300, { width: 340, height: 130 }, view, 10, [box(10, 10, 46, 700)]), { offset: 300, inset: 64 });
+  // across the top, below both the toolbar and the top-right corner
+  const corner = box(840, 10, 150, 36);
+  assert.deepEqual(dockSpot("top", 470, panel, view, 10, [box(10, 10, 600, 46), corner]), { offset: 470, inset: 64 });
+  // a window too narrow to clear a toolbar down the side: the panel stays on its edge
+  assert.deepEqual(dockSpot("bottom", 40, panel, { width: 560, height: 300 }, 10, [box(10, 10, 46, 280)]), { offset: 30, inset: 10 });
 });

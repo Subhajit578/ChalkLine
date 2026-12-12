@@ -1,4 +1,4 @@
-import { THINKING_ROOM, type Adapter, type ToolCall } from "../types";
+import { DONE, THINKING_ROOM, type Adapter, type ToolCall } from "../types";
 
 const OPENAI = "https://api.openai.com/v1";
 // o1, o3, gpt-5…: their reasoning is billed against max_completion_tokens
@@ -60,6 +60,22 @@ export function openaiAdapter(compatible: boolean): Adapter {
         toolCalls,
         usage: { input: b.usage?.prompt_tokens ?? 0, output: b.usage?.completion_tokens ?? 0 },
         truncated: finish_reason === "length",
+      };
+    },
+
+    next: (request, b) => {
+      const body = request.body as { messages: unknown[] };
+      const { content, tool_calls = [] } = b.choices[0].message;
+      return {
+        ...request,
+        body: {
+          ...body,
+          messages: [
+            ...body.messages,
+            { role: "assistant", content, tool_calls },
+            ...tool_calls.map((c: { id: string }) => ({ role: "tool", tool_call_id: c.id, content: DONE })),
+          ],
+        },
       };
     },
   };

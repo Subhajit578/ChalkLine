@@ -1,21 +1,17 @@
 "use client";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import axios from "axios";
-import { ArrowUp, Loader2, Sparkles, X } from "lucide-react";
+import { ArrowUp, GripVertical, Loader2, Sparkles, X } from "lucide-react";
 import type { Game } from "@/draw/Game";
 import { aiDraw, aiTidy } from "@/draw/http";
 import type { Area } from "@/draw/placement";
 import type { Palette } from "@/draw/theme";
 import { listAiKeys } from "@/lib/aiKeys";
 import { errorMessage } from "@/lib/errors";
+import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
 
 /** the same cap as MAX_AI_PROMPT in @repo/common/types, which the server enforces */
 const MAX_LENGTH = 1000;
-
-const EXAMPLES = {
-  draw: ["Client → API → Database, connected", "A login flow with a decision: password valid?", "A title “Ideas” with three boxes under it"],
-  tidy: ["Line them up", "Space them evenly", "Make them the same size"],
-};
 
 type Status =
   | { kind: "idle" }
@@ -27,18 +23,24 @@ type Status =
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const skipped = (n: number) => (n > 0 ? ` · ${n} skipped` : "");
 
+/** As wide as a bar along the top or bottom, narrower down a side. */
+const widthOn = (edge: Dock["edge"]) => (edge === "top" || edge === "bottom" ? 520 : 340);
+
 /**
  * Ask ChalkLine AI: with nothing selected it draws what you describe; with
- * two or more shapes selected it tidies them. Floats at the bottom of the
- * board, which stays usable underneath - you can change the selection while
- * it is open.
+ * two or more shapes selected it tidies them. Docks to any edge the way the
+ * toolbar does, and keeps clear of it; the board stays usable underneath -
+ * you can change the selection while it is open.
  */
 export function AiPanel({
   game,
   roomId,
   palette,
   selectionCount,
-  bottom,
+  viewport,
+  avoid,
+  dock,
+  onDock,
   toolbar,
   onClose,
 }: {
@@ -46,8 +48,12 @@ export function AiPanel({
   roomId: string;
   palette: Palette;
   selectionCount: number;
-  /** distance from the bottom of the window, to clear a toolbar docked there */
-  bottom: number;
+  viewport: { w: number; h: number };
+  /** what it must not cover: the toolbar and the top-right corner */
+  avoid: Area[];
+  /** where it was left last time, if it has been open before */
+  dock: Dock | null;
+  onDock: (dock: Dock) => void;
   /** where the toolbar is on screen, so a new drawing is not put under it */
   toolbar: Area | null;
   onClose: () => void;
@@ -57,7 +63,19 @@ export function AiPanel({
   const [using, setUsing] = useState("");
   const [noKey, setNoKey] = useState(false);
   const abort = useRef<AbortController | null>(null);
-  const panel = useRef<HTMLElement>(null);
+  const {
+    ref: panel,
+    dock: docked,
+    dragging,
+    style: placed,
+    grip,
+  } = useDock<HTMLElement>({
+    // first time open: the bottom centre
+    initial: dock ?? { edge: "bottom", offset: (window.innerWidth - Math.min(widthOn("bottom"), window.innerWidth - 2 * DOCK_MARGIN)) / 2 },
+    viewport,
+    avoid,
+    onDock,
+  });
   const field = useRef<HTMLTextAreaElement>(null);
   const keyLink = useRef<HTMLAnchorElement>(null);
   const lastSent = useRef<string | null>(null);
@@ -172,22 +190,37 @@ export function AiPanel({
       }}
       style={{
         ...surface,
-        position: "fixed",
-        left: "50%",
-        bottom,
-        transform: "translateX(-50%)",
+        ...placed,
+        // under the toolbar (30), whose menus open over it
         zIndex: 25,
-        width: "min(520px, calc(100vw - 32px))",
+        width: `min(${widthOn(docked.edge)}px, calc(100vw - ${2 * DOCK_MARGIN}px))`,
         boxSizing: "border-box",
-        padding: 10,
-        borderRadius: 14,
+        padding: 8,
+        borderRadius: 12,
         display: "flex",
         flexDirection: "column",
         gap: 8,
         fontSize: 13,
       }}
     >
-      <header style={{ display: "flex", alignItems: "center", gap: 8, paddingLeft: 2 }}>
+      <header style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <button
+          type="button"
+          aria-label="Move the AI panel: drag it to any edge, or press an arrow key"
+          title="Drag to move the panel"
+          {...grip}
+          style={{
+            display: "flex",
+            padding: 2,
+            background: "transparent",
+            border: "none",
+            color: palette.panelMuted,
+            cursor: dragging ? "grabbing" : "grab",
+            touchAction: "none",
+          }}
+        >
+          <GripVertical size={16} />
+        </button>
         <Sparkles size={16} aria-hidden color={palette.accent} />
         <strong>{mode === "tidy" ? `Tidy ${count(selectionCount, "shape")}` : "Draw"}</strong>
         <span
@@ -261,32 +294,6 @@ export function AiPanel({
             >
               {busy ? <Loader2 size={18} aria-hidden className="motion-safe:animate-spin" /> : <ArrowUp size={18} />}
             </button>
-          </div>
-
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {EXAMPLES[mode].map((example) => (
-              <button
-                key={example}
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setText(example);
-                  field.current?.focus();
-                }}
-                style={{
-                  padding: "4px 10px",
-                  border: `1px solid ${palette.panelBorder}`,
-                  borderRadius: 999,
-                  background: "transparent",
-                  color: palette.panelText,
-                  font: "inherit",
-                  fontSize: 12,
-                  cursor: busy ? "default" : "pointer",
-                }}
-              >
-                {example}
-              </button>
-            ))}
           </div>
 
           <p
