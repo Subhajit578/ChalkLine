@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type { Response } from "express";
-import { ProviderError } from "./providers";
-import { nothingDone, run } from "./routes";
+import { ProviderError } from "../../src/ai/providers";
+import { nothingDone, run } from "../../src/ai/routes";
 
 /** Enough of an Express response for run(): it can close, and it records any reply. */
 function fakeResponse() {

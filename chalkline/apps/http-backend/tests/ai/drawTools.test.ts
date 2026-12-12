@@ -14,8 +14,8 @@ import {
   PARALLELOGRAM_SLANT,
   toShapes,
   type NewShape,
-} from "./drawTools";
-import type { ToolCall } from "./types";
+} from "../../src/ai/drawTools";
+import type { ToolCall } from "../../src/ai/types";
 
 const rect = (id: string, x: number, y: number, extra: object = {}): ToolCall => ({
   name: "add_rect",

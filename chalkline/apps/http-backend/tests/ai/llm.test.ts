@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createLLM, validateToolCalls } from "./llm";
-import { ProviderError, send, type Fetch, type Provider } from "./providers";
-import { THINKING_ROOM } from "./types";
-import { geminiSchema } from "./adapters/gemini";
-import { allConnected, DRAW_TOOLS, toShapes } from "./drawTools";
+import { createLLM, validateToolCalls } from "../../src/ai/llm";
+import { ProviderError, send, type Fetch, type Provider } from "../../src/ai/providers";
+import { THINKING_ROOM } from "../../src/ai/types";
+import { geminiSchema } from "../../src/ai/adapters/gemini";
+import { allConnected, DRAW_TOOLS, toShapes } from "../../src/ai/drawTools";
 import openaiReplies from "./fixtures/openai.json";
 import anthropicReplies from "./fixtures/anthropic.json";
 import geminiReplies from "./fixtures/gemini.json";

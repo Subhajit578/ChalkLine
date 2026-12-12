@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import jwt from "jsonwebtoken";
-import { JWT_ALGORITHM, JWT_SECRET } from "./index.js";
-import { isGeneratedBy, lookOf, MAX_GENERATION_SHAPES, mintGeneration } from "./generation.js";
+import { JWT_ALGORITHM, JWT_SECRET } from "../src/index.js";
+import { isGeneratedBy, lookOf, MAX_GENERATION_SHAPES, mintGeneration } from "../src/generation.js";
 
 const owner = "user-a";
 const roomId = "7";

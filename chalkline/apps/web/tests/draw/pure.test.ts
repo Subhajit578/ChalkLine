@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "./routing.ts";
-import { isDrawable } from "./shapeGuard.ts";
-import { rankPeople } from "./people.ts";
-import { clearOfToolbar, clearSpot, dockSpot, freeArea } from "./placement.ts";
-import { popLive } from "./generations.ts";
-import { isIdentity, tidy, type Box, type Resize, type TidyOp } from "./tidy.ts";
+import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "../../draw/routing.ts";
+import { isDrawable } from "../../draw/shapeGuard.ts";
+import { rankPeople } from "../../draw/people.ts";
+import { clearOfToolbar, clearSpot, dockSpot, freeArea } from "../../draw/placement.ts";
+import { popLive } from "../../draw/generations.ts";
+import { isIdentity, tidy, type Box, type Resize, type TidyOp } from "../../draw/tidy.ts";
 
 test("simplifyStroke drops points on a straight run and keeps the ends", () => {
   const line = Array.from({ length: 200 }, (_, i) => ({ x: i, y: i * 2 }));

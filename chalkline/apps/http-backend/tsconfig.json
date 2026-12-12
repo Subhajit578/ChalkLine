@@ -3,5 +3,6 @@
         "rootDir" : "./src",
         "outDir": "./dist"
     },
+    "include": ["src"],
     "extends": "@repo/typescript-config/base.json"
 }

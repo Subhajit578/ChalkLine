@@ -18,7 +18,7 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "tsc -b && node --test \"dist/**/*.test.js\""
+    "test": "rm -rf dist-test && tsc -p tests && node --test \"dist-test/tests/**/*.test.js\""
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",

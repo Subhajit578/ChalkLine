@@ -27,7 +27,7 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "tsc -b && NODE_ENV=test node --test \"dist/**/*.test.js\""
+    "test": "rm -rf dist-test && tsc -p tests && NODE_ENV=test node --test \"dist-test/tests/**/*.test.js\""
   },
   "keywords": [],
   "author": "",

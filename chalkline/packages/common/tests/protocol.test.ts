@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ClientMessageSchema, MAX_POINTS, MAX_TEXT_LENGTH } from "./protocol";
+import { ClientMessageSchema, MAX_POINTS, MAX_TEXT_LENGTH } from "../src/protocol";
 
 const HASH = "a".repeat(64);
 const shape = (body: unknown) => ({ type: "shape", roomId: "7", id: "s1", shape: body });

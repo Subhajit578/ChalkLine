@@ -6,7 +6,7 @@
  *
  * Keys come from your shell, never from the app. Writes
  * apps/http-backend/src/ai/capabilities.json and saves every real reply under
- * apps/http-backend/src/ai/fixtures/recorded/. See AISuperpower.md, Phase 0.5.
+ * apps/http-backend/tests/ai/fixtures/recorded/. See AISuperpower.md, Phase 0.5.
  */
 import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,7 +22,7 @@ const { DRAW_TOOLS } = require("./dist/ai/drawTools.js");
 
 const KEYS = { openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY", gemini: "GEMINI_API_KEY", mock: null };
 const OUT = join(ai, "src/ai/capabilities.json");
-const RECORDED = join(ai, "src/ai/fixtures/recorded");
+const RECORDED = join(ai, "tests/ai/fixtures/recorded");
 
 function redSquarePng(size = 16) {
   const chunk = (type, data) => {

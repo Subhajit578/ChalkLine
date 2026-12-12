@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isProvider, listModels, MOCK_VALID_KEY, ProviderError } from "./providers";
+import { isProvider, listModels, MOCK_VALID_KEY, ProviderError } from "../../src/ai/providers";
 
 test("the mock provider accepts its key and lists models", async () => {
   assert.deepEqual(await listModels("mock", MOCK_VALID_KEY), ["mock-large", "mock-small"]);

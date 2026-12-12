@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DRAW_SYSTEM, TIDY_SYSTEM, tidyPrompt } from "./prompts";
-import { DRAW_TOOLS } from "./drawTools";
-import { TIDY_TOOLS } from "./tidyTools";
-import type { Tool } from "./types";
+import { DRAW_SYSTEM, TIDY_SYSTEM, tidyPrompt } from "../../src/ai/prompts";
+import { DRAW_TOOLS } from "../../src/ai/drawTools";
+import { TIDY_TOOLS } from "../../src/ai/tidyTools";
+import type { Tool } from "../../src/ai/types";
 
 const pairs: [string, string, Tool[]][] = [
   ["draw", DRAW_SYSTEM, DRAW_TOOLS],

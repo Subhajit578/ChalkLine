@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decryptKey, encryptKey } from "./vault";
+import { decryptKey, encryptKey } from "../../src/ai/vault";
 
 const owner = { userId: "user-a", keyId: "key-1" };
 const secret = "sk-test-0123456789abcdefghijklmnop";

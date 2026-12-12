@@ -6,7 +6,7 @@
     "build": "tsc -b",
     "start": "node --env-file-if-exists=.env dist/index.js",
     "dev": "tsc -b && NODE_ENV=development node --env-file-if-exists=.env dist/index.js",
-    "test": "tsc -b && NODE_ENV=test node --test \"dist/**/*.test.js\""
+    "test": "rm -rf dist-test && tsc -p tests && NODE_ENV=test node --test \"dist-test/tests/**/*.test.js\""
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",
