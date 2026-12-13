@@ -11,10 +11,16 @@ import { distanceToSegment, insidePolygon, polygonOf } from "./routing.ts";
  */
 
 export type Connector = Extract<Shape, { type: "line" | "arrow" }>;
+/** What a line can end on: a box of any kind, a circle or an image. */
+export type Attachable = Labelled | Extract<Shape, { type: "image" }>;
 export type Words = Extract<Shape, { type: "text" }>;
 export type BoxOf = (shape: Shape) => Bounds;
-/** A box of any kind or a circle, and what it says: its label, or else the words written inside it. */
-export type GraphNode = { shape: Labelled; name: string };
+/**
+ * A box of any kind, a circle or an image, and what it says: its label, or
+ * else the words written inside it. `words` are all the words inside it, and `parent`
+ * the innermost box it sits wholly inside (a step in a group), if any.
+ */
+export type GraphNode = { shape: Attachable; name: string; words: Words[]; parent: string | null };
 /**
  * A line or arrow, the ids of the nodes its first and last points sit on
  * (an arrow points from `from` to `to`; a line has no direction), and the
@@ -43,10 +49,11 @@ const MAX_CELLS = 64;
 
 /** Every node, edge and loose line on a board, each in board order, so a board always reads the same. */
 export function graphOf(shapes: Shape[], boxOf: BoxOf): Graph {
-  const boxes = shapes.filter((s): s is Labelled => s.type === "rect" || s.type === "circle");
+  const boxes = shapes.filter((s): s is Attachable => s.type === "rect" || s.type === "circle" || s.type === "image");
   const lines = shapes.filter((s): s is Connector => s.type === "line" || s.type === "arrow");
   const grown = (b: Bounds, by: number) => ({ left: b.left - by, top: b.top - by, right: b.right + by, bottom: b.bottom + by });
-  const boxesNear = nearby(boxes.map((s) => grown(boxOf(s), SLACK)));
+  const bounds = boxes.map((s) => boxOf(s));
+  const boxesNear = nearby(bounds.map((b) => grown(b, SLACK)));
   const linesNear = nearby(lines.map((s) => grown(boxOf(s), WORDS_REACH)));
   const on = (p: Point, slack?: number) =>
     nodeAt(p, boxesNear({ left: p.x, top: p.y, right: p.x, bottom: p.y }).map((i) => boxes[i]!), boxOf, slack);
@@ -77,7 +84,17 @@ export function graphOf(shapes: Shape[], boxOf: BoxOf): Graph {
   const read = (words: Words[]) => words.map((t) => t.text.trim()).join("\n");
   const inOrder = (words: Words[] = []) => [...words].sort((a, b) => a.y - b.y || a.x - b.x);
 
-  const nodes = boxes.map((shape) => ({ shape, name: shape.label?.trim() || read(inOrder(inside.get(shape.id))) }));
+  const parentOf = (i: number): string | null => {
+    let best: number | null = null;
+    for (const j of boxesNear(bounds[i]!)) {
+      if (around(bounds[j]!, bounds[i]!) && (best === null || area(bounds[j]!) < area(bounds[best]!))) best = j;
+    }
+    return best === null ? null : boxes[best]!.id;
+  };
+  const nodes = boxes.map((shape, i) => {
+    const words = inOrder(inside.get(shape.id));
+    return { shape, name: (shape.type !== "image" && shape.label?.trim()) || read(words), words, parent: parentOf(i) };
+  });
   const edges: GraphEdge[] = [];
   const loose: GraphEdge[] = [];
   for (const shape of lines) {
@@ -96,8 +113,8 @@ export function graphOf(shapes: Shape[], boxOf: BoxOf): Graph {
  * box inside another (a step inside a group) the inner one; otherwise the
  * nearest, and of two as near the one drawn on top.
  */
-export function nodeAt(p: Point, nodes: Labelled[], boxOf: BoxOf, slack = SLACK): Labelled | null {
-  const near: { node: Labelled; box: Bounds; d: number }[] = [];
+export function nodeAt(p: Point, nodes: Attachable[], boxOf: BoxOf, slack = SLACK): Attachable | null {
+  const near: { node: Attachable; box: Bounds; d: number }[] = [];
   for (const node of nodes) {
     const box = boxOf(node);
     if (p.x < box.left - slack || p.x > box.right + slack || p.y < box.top - slack || p.y > box.bottom + slack) continue;
@@ -147,9 +164,9 @@ const around = (a: Bounds, b: Bounds) =>
   a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom && area(a) > area(b);
 
 /** How far a point is from a node's outline; 0 inside it. */
-function distanceTo(node: Labelled, box: Bounds, p: Point): number {
+function distanceTo(node: Attachable, box: Bounds, p: Point): number {
   if (node.type === "circle") return Math.max(0, Math.hypot(p.x - node.centerX, p.y - node.centerY) - Math.abs(node.radius));
-  const corners = polygonOf(node.kind, box.left, box.top, box.right - box.left, box.bottom - box.top);
+  const corners = node.type === "rect" ? polygonOf(node.kind, box.left, box.top, box.right - box.left, box.bottom - box.top) : null;
   if (!corners) return Math.hypot(Math.max(box.left - p.x, 0, p.x - box.right), Math.max(box.top - p.y, 0, p.y - box.bottom));
   if (insidePolygon(p, corners)) return 0;
   return Math.min(...corners.map((c, i) => distanceToSegment(p, c, corners[(i + 1) % corners.length]!)));

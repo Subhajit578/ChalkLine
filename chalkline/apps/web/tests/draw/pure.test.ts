@@ -5,7 +5,7 @@ import { isDrawable } from "../../draw/shapeGuard.ts";
 import { rankPeople } from "../../draw/people.ts";
 import { clearOfToolbar, clearSpot, dockSpot, freeArea } from "../../draw/placement.ts";
 import { popLive } from "../../draw/generations.ts";
-import { isIdentity, tidy, type Box, type Resize, type TidyOp } from "../../draw/tidy.ts";
+import { isIdentity, MIN_GAP, tidy, type Box, type Resize, type TidyOp } from "../../draw/tidy.ts";
 
 test("simplifyStroke drops points on a straight run and keeps the ends", () => {
   const line = Array.from({ length: 200 }, (_, i) => ({ x: i, y: i * 2 }));
@@ -166,6 +166,24 @@ test("tidy distributes shapes of different widths with equal gaps, outermost one
   // span 520, widths 180: gaps of 170 -> the 60-wide box starts at 270
   assert.deepEqual(changes.map((c) => c.dx), [0, 0, 140]);
   assert.deepEqual(tidy(items.slice(0, 2), [op("distribute", { axis: "horizontal" })]).map((c) => c.dx), [0, 0]);
+});
+
+test("tidy never distributes shapes into each other: wider than their span, the row grows from the first, MIN_GAP apart", () => {
+  const moved = (items: { box: Box }[], changes: { dx: number; dy: number }[]) =>
+    items.map(({ box: b }, i) => ({ left: b.left + changes[i]!.dx, right: b.right + changes[i]!.dx, top: b.top + changes[i]!.dy, bottom: b.bottom + changes[i]!.dy }));
+  const overlaps = (boxes: Box[]) => boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+  // "line them up": align top, then distribute along the row
+  const row = [item(box(0, 0, 160, 70)), item(box(60, 40, 160, 70)), item(box(120, 100, 160, 70))];
+  const lined = tidy(row, [op("align", { edge: "top" }), op("distribute", { axis: "horizontal" })]);
+  assert.deepEqual(lined.map((c) => [c.dx, c.dy]), [[0, 0], [160 + MIN_GAP - 60, -40], [2 * (160 + MIN_GAP) - 120, -100]]);
+  // "space them evenly" on four scattered boxes: distribute across, then down
+  const scattered = [item(box(0, 0, 160, 70)), item(box(40, 30, 160, 70)), item(box(90, 10, 160, 70)), item(box(20, 50, 160, 70))];
+  const spread = tidy(scattered, [op("distribute", { axis: "horizontal" }), op("distribute", { axis: "vertical" })]);
+  assert.equal(overlaps(moved(scattered, spread)), false);
+  assert.ok(isIdentity(spread[0]!));
+  // a column spread across has nothing to collide with, so it stays a column
+  const column = [item(box(0, 0, 160, 70)), item(box(0, 100, 160, 70)), item(box(0, 200, 160, 70))];
+  assert.ok(tidy(column, [op("distribute", { axis: "horizontal" })]).every(isIdentity));
 });
 
 test("tidy matches sizes: rects stretch, circles and images keep proportions, text and lines are left alone", () => {

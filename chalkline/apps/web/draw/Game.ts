@@ -4,7 +4,8 @@ import type { OutgoingMessage, RoomConnection, ServerMessage } from "./connectio
 import { isDrawable } from "./shapeGuard";
 import { imageUrl, uploadImage, unsupportedReason, UploadError } from "./images";
 import { DEFAULT_COLOR, resolveColor, THEMES, type ThemeName } from "./theme";
-import { SELECT_TOLERANCE, ERASER_RADIUS, DEFAULT_FONT_SIZE, LINE_HEIGHT, ShapeRenderer, type Point } from "./renderer";
+import { SELECT_TOLERANCE, ERASER_RADIUS, DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, LINE_HEIGHT, ShapeRenderer, type Fill, type Point } from "./renderer";
+import { withWords, wordsOf, WORDS_CHARS, WORDS_ITEMS } from "./words";
 import { labelArea, minLabelWidth, type Labelled } from "./labels";
 import { circleFromDrag, elbowPoints, RECT_KINDS, simplifyStroke, straightPoints, type RectKind } from "./routing";
 import { paintShapes } from "./scene";
@@ -13,6 +14,8 @@ import type { GenerationResult, TidyBox } from "./http";
 import { isIdentity, tidy, type Resize, type TidyOp } from "./tidy";
 import { clearSpot, freeArea, type Area } from "./placement";
 import { follow, followersOf, type Follower } from "./follow";
+import { diagramOf, type Diagram } from "./diagram";
+import { digestOf, type BoardDigest } from "./digest";
 import {
   renderShapesToBlob,
   type BoardRender,
@@ -66,6 +69,8 @@ const RESIZE_CURSOR: Record<Corner, string> = {
 
 /** how long a newly drawn shape keeps its fading pad, in ms */
 const APPEAR_MS = 450;
+/** how strong the pad behind a highlighted shape is: fainter than a fresh appearance */
+const HIGHLIGHT_ALPHA = 0.16;
 
 /** drop a remote live stroke after this long without a new point */
 const REMOTE_STROKE_TTL_MS = 15_000;
@@ -104,9 +109,9 @@ const MAX_BACKLOG = 5000;
  */
 export type Shape =
   // `kind` draws a different outline in the same geometry; absent is the plain shape.
-  // `label` is the words inside, laid out by draw/labels.ts
-  | { type: "rect"; x: number; y: number; width: number; height: number; color: string; id: string; kind?: RectKind; label?: string }
-  | { type: "circle"; centerX: number; centerY: number; radius: number; color: string; id: string; kind?: "sphere"; label?: string }
+  // `label` is the words inside, laid out by draw/labels.ts; `fill` only comes from the AI (absent is hatched)
+  | { type: "rect"; x: number; y: number; width: number; height: number; color: string; id: string; kind?: RectKind; label?: string; fill?: Fill }
+  | { type: "circle"; centerX: number; centerY: number; radius: number; color: string; id: string; kind?: "sphere"; label?: string; fill?: Fill }
   | { type: "pencil"; points: Point[]; color: string; id: string  }
   // line and arrow are polylines: two points for a straight run, three for an
   // elbow. Identical shapes, so one is convertible to the other later.
@@ -267,6 +272,8 @@ export class Game {
   /* ── the appear animation ───────────────────────────────────────────── */
   /** shape id -> when it appeared, so a fading pad can be drawn behind it */
   private appearing: Map<string, number> = new Map();
+  /** shapes with a steady pad behind them: what changed since your last visit */
+  private highlighted: ReadonlySet<string> = new Set();
   /** pending animation-frame handle, if a repaint is scheduled */
   private frame: number | null = null;
   /** Last pointer position (world). paint() draws the in-progress shape from this. */
@@ -435,6 +442,10 @@ export class Game {
   /** set by React; shows a message to the person. See setOnNotice. */
   private onNotice: ((message: string, tone: "error" | "info" | "success") => void) | null = null;
 
+  /** set by React; told each time the saved board has been loaded. See setOnLoaded. */
+  private onLoaded: (() => void) | null = null;
+  private everLoaded = false;
+
   /* ══════════════════════════════════════════════════════════════════════
    * Lifecycle
    * ══════════════════════════════════════════════════════════════════════ */
@@ -553,6 +564,12 @@ export class Game {
     this.onToolChange = cb;
   }
 
+  /** Let React act once the saved shapes are here: called after every load, and at once if one has already ended. */
+  setOnLoaded(cb: () => void) {
+    this.onLoaded = cb;
+    if (this.everLoaded) cb();
+  }
+
   /** Let React show an "Undo AI" control while there is a generation to undo. */
   setOnGenerationsChange(cb: (count: number) => void) {
     this.onGenerationsChange = cb;
@@ -581,31 +598,47 @@ export class Game {
    * then stored - carrying the ticket so the server credits it to ChalkLine AI.
    * The ids came with the ticket, so they are kept; only the position moves.
    */
-  applyGeneration({ generationId, ticket, shapes }: GenerationResult, covered: Area[] = []): { count: number; undoId: string | null } {
+  applyGeneration(
+    { generationId, ticket, shapes, anchored }: GenerationResult,
+    covered: Area[] = [],
+    anchor?: { id: string; x: number; y: number }
+  ): { count: number; undoId: string | null } {
     const box = boundsUnion(shapes);
     if (!box) return { count: 0, undoId: null };
     const size = { width: box.right - box.left, height: box.bottom - box.top };
     const free = freeArea(this.screenSize(), covered);
     const middle = { x: (free.left + free.right) / 2, y: (free.top + free.bottom) / 2 };
-    const spot = clearSpot(size, toWorld(middle, this.camera), this.existingShapes.map(boundsOf));
-    const dx = spot.x - (box.left + box.right) / 2;
-    const dy = spot.y - (box.top + box.bottom) / 2;
+    let dx: number;
+    let dy: number;
+    if (anchored) {
+      // beside what it's about, which may have moved while the AI worked: by as much as it did
+      const now = anchor && this.existingShapes.find((s) => s.id === anchor.id);
+      const at = now ? boundsOf(now) : null;
+      [dx, dy] = at && anchor ? [at.left - anchor.x, at.top - anchor.y] : [0, 0];
+    } else {
+      const spot = clearSpot(size, toWorld(middle, this.camera), this.existingShapes.map(boundsOf));
+      dx = spot.x - (box.left + box.right) / 2;
+      dy = spot.y - (box.top + box.bottom) / 2;
+    }
     const placed = shapes.filter((shape) => !this.shapeIds.has(shape.id));
     if (placed.length === 0) return { count: 0, undoId: null };
     for (const shape of placed) this.commitShape(translate(shape, dx, dy), ticket);
     this.setGenerations([...this.generations, { id: generationId, shapeIds: placed.map((s) => s.id) }]);
 
-    const drawn = { left: spot.x - size.width / 2, top: spot.y - size.height / 2, right: spot.x + size.width / 2, bottom: spot.y + size.height / 2 };
-    const topLeft = toScreen({ x: drawn.left, y: drawn.top }, this.camera);
-    const bottomRight = toScreen({ x: drawn.right, y: drawn.bottom }, this.camera);
-    const inView = topLeft.x >= free.left && topLeft.y >= free.top && bottomRight.x <= free.right && bottomRight.y <= free.bottom;
-    if (!inView) {
-      const fit = cameraFitting(drawn, { width: free.right - free.left, height: free.bottom - free.top });
-      // zoomed out when it does not fit, never in: the user chose how close they are working
-      const zoom = Math.min(this.camera.zoom, fit?.zoom ?? this.camera.zoom);
-      this.setCamera({ zoom, scrollX: middle.x / zoom - spot.x, scrollY: middle.y / zoom - spot.y });
-    }
+    this.bringIntoView({ left: box.left + dx, top: box.top + dy, right: box.right + dx, bottom: box.bottom + dy }, free);
     return { count: placed.length, undoId: generationId };
+  }
+
+  /** Moves the camera so `box` (on the board) shows inside `free` (on screen), unless it already does. */
+  private bringIntoView(box: Area, free: Area) {
+    const topLeft = toScreen({ x: box.left, y: box.top }, this.camera);
+    const bottomRight = toScreen({ x: box.right, y: box.bottom }, this.camera);
+    if (topLeft.x >= free.left && topLeft.y >= free.top && bottomRight.x <= free.right && bottomRight.y <= free.bottom) return;
+    const fit = cameraFitting(box, { width: free.right - free.left, height: free.bottom - free.top });
+    // zoomed out when it does not fit, never in: the user chose how close they are working
+    const zoom = Math.min(this.camera.zoom, fit?.zoom ?? this.camera.zoom);
+    const middle = { x: (free.left + free.right) / 2, y: (free.top + free.bottom) / 2 };
+    this.setCamera({ zoom, scrollX: middle.x / zoom - (box.left + box.right) / 2, scrollY: middle.y / zoom - (box.top + box.bottom) / 2 });
   }
 
   /** The selection as Tidy sends it: ids to apply the answer to, and each shape's type and box for the model. */
@@ -651,6 +684,63 @@ export class Game {
     return { count: after.length, undoId };
   }
 
+  /**
+   * The words Fix spelling and Translate work on: box and circle labels and
+   * text shapes, the selection's or else the board's, in board order, as
+   * many as fit WORDS_ITEMS and WORDS_CHARS. `total` counts them all.
+   */
+  wordsTarget(): { items: { id: string; text: string }[]; total: number } {
+    const all = (this.hasSelection() ? this.selectedShapes() : this.existingShapes).flatMap((s) => {
+      const text = wordsOf(s);
+      return text?.trim() ? [{ id: s.id, text }] : [];
+    });
+    const items: { id: string; text: string }[] = [];
+    let chars = 0;
+    for (const item of all) {
+      if (items.length === WORDS_ITEMS || chars + item.text.length > WORDS_CHARS) break;
+      chars += item.text.length;
+      items.push(item);
+    }
+    return { items, total: all.length };
+  }
+
+  /**
+   * Put Fix spelling's or Translate's words on the shapes they came back for,
+   * for everyone, as one update. A shape that's gone, or whose words changed
+   * since `sent`, is left alone. A box or circle grows to fit longer words,
+   * its arrows following. Returns how many changed, and the id the AI
+   * panel's Undo takes back.
+   */
+  applyWords(changes: { id: string; text: string }[], sent: Map<string, string>): { count: number; undoId: string | null } {
+    const wanted = new Map(changes.map((c) => [c.id, c.text]));
+    const measure = (text: string) => this.renderer.measure(text, DEFAULT_FONT_SIZE, DEFAULT_FONT_FAMILY);
+    const before: Shape[] = [];
+    const after: Shape[] = [];
+    for (const shape of this.existingShapes) {
+      const text = wanted.get(shape.id);
+      if (text === undefined || wordsOf(shape) !== sent.get(shape.id)) continue;
+      before.push(shape);
+      after.push(withWords(shape, text, measure, DEFAULT_FONT_SIZE * LINE_HEIGHT));
+    }
+    if (after.length === 0) return { count: 0, undoId: null };
+    // arrows on a box that grew follow it; words of theirs that changed keep their new text as they move
+    const resized = (a: Shape, b: Shape) => (["left", "top", "right", "bottom"] as const).some((side) => boundsOf(a)[side] !== boundsOf(b)[side]);
+    const grown = new Set(after.filter((s, i) => s.type !== "text" && resized(s, before[i]!)).map((s) => s.id));
+    const changed = new Map(after.map((s) => [s.id, s]));
+    const trailing = grown.size
+      ? follow(followersOf(this.existingShapes, grown, boundsOf), after, boundsOf).map((s) => {
+          const own = changed.get(s.id);
+          return own?.type === "text" && s.type === "text" ? { ...s, text: own.text } : s;
+        })
+      : [];
+    const trailed = new Set(trailing.map((s) => s.id));
+    const undo = this.existingShapes.filter((s) => changed.has(s.id) || trailed.has(s.id));
+    const undoId = newId();
+    this.updateShapes([...after.filter((s) => !trailed.has(s.id)), ...trailing]);
+    this.setGenerations([...this.generations, { id: undoId, before: undo }]);
+    return { count: after.length, undoId };
+  }
+
   /** Tell the room this tab is (or stopped) waiting on the AI. */
   setAiBusy(busy: boolean) {
     this.connection.send({ type: "ai_status", roomId: this.roomId, busy });
@@ -664,9 +754,14 @@ export class Game {
     this.updateShapes(restore);
   }
 
+  /** Whether this action is the one an undo would take back: the newest with anything left on the board. */
+  canUndoGeneration(id: string): boolean {
+    return popLive(this.generations, (shapeId) => this.shapeIds.has(shapeId)).id === id;
+  }
+
   /** The AI panel's Undo: only the action its message is about, and only while that is still the newest. */
   undoGeneration(id: string): boolean {
-    if (popLive(this.generations, (shapeId) => this.shapeIds.has(shapeId)).id !== id) return false;
+    if (!this.canUndoGeneration(id)) return false;
     this.undoLastGeneration();
     return true;
   }
@@ -911,6 +1006,56 @@ export class Game {
     return this.existingShapes.filter((shape) => this.selectedIds.has(shape.id));
   }
 
+  /** The one image selected, where it is and its picture, for Annotate…; null when that isn't the selection or it can't load. */
+  async annotateTarget(): Promise<{ id: string; box: { x: number; y: number; width: number; height: number }; bitmap: ImageBitmap } | null> {
+    const image = this.selectedImage();
+    if (!image) return null;
+    await this.ensureImage(image.hash);
+    const bitmap = this.images.get(image.hash);
+    const b = boundsOf(image);
+    return bitmap instanceof ImageBitmap ? { id: image.id, box: { x: b.left, y: b.top, width: b.right - b.left, height: b.bottom - b.top }, bitmap } : null;
+  }
+
+  /** The image selected, when the selection is exactly one image. */
+  selectedImage(): Extract<Shape, { type: "image" }> | null {
+    if (this.selectedIds.size !== 1) return null;
+    const [shape] = this.selectedShapes();
+    return shape?.type === "image" ? shape : null;
+  }
+
+  /** The selection, or else the board, read as a diagram, for Mermaid and PlantUML. */
+  exportDiagram(): Diagram {
+    return diagramOf(this.hasSelection() ? this.selectedShapes() : this.existingShapes, boundsOf);
+  }
+
+  /** The whole board as the AI reads it, `focus` (the selection, unless told otherwise) marked as what a question is about. */
+  boardDigest(focus: ReadonlySet<string> | null = this.selectedIds): BoardDigest {
+    return digestOf(diagramOf(this.existingShapes, boundsOf), focus ?? undefined);
+  }
+
+  /** Keep a pad behind these shapes until told otherwise; an empty set clears it. Never exported. */
+  setHighlighted(ids: ReadonlySet<string>) {
+    this.highlighted = ids;
+    this.requestPaint();
+  }
+
+  /** Frame these shapes, as zoomToFit frames the board. False, having said so, when none of them are on the board. */
+  zoomToShapes(ids: ReadonlySet<string>): boolean {
+    const bounds = boundsUnion(this.existingShapes.filter((s) => ids.has(s.id)));
+    if (!bounds) {
+      this.notify("Those shapes aren't on the board any more", "info");
+      return false;
+    }
+    const next = cameraFitting(bounds, this.screenSize());
+    if (next) this.setCamera(next);
+    return true;
+  }
+
+  /** How many shapes carry words: boxes and circles with a label, and text. Auto-title waits for a few. */
+  wordyShapes(): number {
+    return this.existingShapes.filter((s) => wordsOf(s)?.trim()).length;
+  }
+
   /**
    * Render the board, or the selection, to a bitmap.
    *
@@ -986,13 +1131,15 @@ export class Game {
   }
 
   /**
-   * Put a file on the board.
+   * Put a file on the board: centred on `at` (a drop), or else (a paste or
+   * the image button) by the middle of the view, beside anything already
+   * there, and brought into view.
    *
    * Upload first, shape second: a shape pointing at bytes that failed to store
    * would draw a broken box for everyone, and it would be in the database.
    * Nothing is created until the hash is real.
    */
-  async addImage(file: File, at: Point) {
+  async addImage(file: File, at?: Point) {
     const unsupported = unsupportedReason(file);
     if (unsupported) {
       this.notify(unsupported);
@@ -1019,6 +1166,7 @@ export class Game {
       const factor = Math.min(1, maxInWorld / Math.max(width, height));
       const w = Math.round(width * factor);
       const h = Math.round(height * factor);
+      const centre = at ?? clearSpot({ width: w, height: h }, this.viewportCentreWorld(), this.existingShapes.map(boundsOf));
 
       const id = newId();
       this.commitShape({
@@ -1026,13 +1174,14 @@ export class Game {
         type: "image",
         // centre it on the drop point: dropping somewhere should put the image
         // under the cursor, not start it there
-        x: at.x - w / 2,
-        y: at.y - h / 2,
+        x: centre.x - w / 2,
+        y: centre.y - h / 2,
         width: w,
         height: h,
         hash,
         color: this.currentColor,
       });
+      if (!at) this.bringIntoView({ left: centre.x - w / 2, top: centre.y - h / 2, right: centre.x + w / 2, bottom: centre.y + h / 2 }, freeArea(this.screenSize(), []));
 
       // Hand it over ready to be moved or resized. Nobody drops a picture in
       // order to keep drawing circles, and leaving the drawing tool active
@@ -1145,13 +1294,14 @@ export class Game {
         bottom: view.bottom + margin,
       },
       onMissingImage: (hash) => void this.ensureImage(hash),
-      // a pad behind anything that just appeared, fading over APPEAR_MS
+      // a pad behind anything that just appeared, fading over APPEAR_MS, and a steady one behind what's highlighted
       highlightAlpha: (shape) => {
+        const steady = this.highlighted.has(shape.id) ? HIGHLIGHT_ALPHA : 0;
         const appearedAt = this.appearing.get(shape.id);
-        if (appearedAt === undefined) return null;
+        if (appearedAt === undefined) return steady || null;
         const progress = (now - appearedAt) / APPEAR_MS;
         // ease out: bright immediately, then away quickly
-        return 0.28 * (1 - progress) * (1 - progress);
+        return Math.max(steady, 0.28 * (1 - progress) * (1 - progress));
       },
     });
     
@@ -1339,6 +1489,8 @@ export class Game {
     this.requestPaint();
     // in sync with the server: send queued changes
     this.connection.flush();
+    this.everLoaded = true;
+    this.onLoaded?.();
   }
 
   /* ══════════════════════════════════════════════════════════════════════
@@ -2541,6 +2693,8 @@ export class Game {
         this.deleteShapes([...this.selectedIds]);
         this.selectedIds.clear();
       } else if(key === "Escape") {
+        // handled, so the changes note waits for the next Escape
+        e.preventDefault();
         this.selectedIds.clear();
         this.repaint()
       } else if (key === "Enter" && this.selectedIds.size === 1) {

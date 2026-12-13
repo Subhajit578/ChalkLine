@@ -215,9 +215,30 @@ function createGuard(options) {
   };
 }
 
+/**
+ * Runs `fn`, and once more if it fails in a way `again` accepts. Only for
+ * calls that are safe to run twice: a failure doesn't prove the first run
+ * did nothing.
+ */
+async function retryOnce(fn, again) {
+  try {
+    return await fn();
+  } catch (err) {
+    if (!again(err)) throw err;
+    return fn();
+  }
+}
+
+const READS = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy"]);
+
+/** Whether a Prisma operation only reads. Raw SQL isn't in the list: a raw statement can write. */
+const isRead = (operation) => READS.has(operation);
+
 module.exports = {
   CLOSED, OPEN, HALF_OPEN,
   DependencyError,
+  retryOnce,
+  isRead,
   withTimeout,
   createLimiter,
   createBreaker,

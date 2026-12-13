@@ -1,5 +1,5 @@
 import { PrismaClient, Prisma } from "@prisma/client";
-import { createGuard } from "@repo/backend-common/resilience";
+import { createGuard, isRead, retryOnce } from "@repo/backend-common/resilience";
 
 /**
  * The database client, with a circuit breaker in front of every query.
@@ -53,12 +53,18 @@ export const dbGuard = createGuard({
   },
 });
 
-const base = new PrismaClient();
+// Prisma gives up starting a transaction after 2s, less than a Neon cold start: wait as long as any query may
+const base = new PrismaClient({ transactionOptions: { maxWait: TIMEOUT_MS } });
+
+// P1001: no connection could be opened. A read runs once more. A write never does: one that reported P1001
+// may have been stored all the same (ws-backend measured three). A failed start-up is another error, untouched here
+const unreached = (err: unknown) => (err as { code?: unknown } | null)?.code === "P1001";
 
 export const prismaClient = base.$extends({
   query: {
-    async $allOperations({ args, query }) {
-      return dbGuard.run(() => query(args));
+    async $allOperations({ operation, args, query }) {
+      const run = () => dbGuard.run(() => query(args));
+      return isRead(operation) ? retryOnce(run, unreached) : run();
     },
   },
 });

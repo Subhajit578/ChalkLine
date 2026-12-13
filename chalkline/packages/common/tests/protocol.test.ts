@@ -14,6 +14,8 @@ test("every shape the client draws is accepted", () => {
     { type: "circle", data: { centerX: 5, centerY: 5, radius: 9, kind: "sphere" } },
     { type: "rect", data: { x: 1, y: 2, width: 30, height: 40, kind: "rhombus", label: "Valid?\nYes" } },
     { type: "circle", data: { centerX: 5, centerY: 5, radius: 9, label: "x".repeat(MAX_TEXT_LENGTH) } },
+    { type: "rect", data: { x: 1, y: 2, width: 30, height: 40, fill: "none" } },
+    { type: "circle", data: { centerX: 5, centerY: 5, radius: 9, label: "Idea", fill: "solid" } },
     { type: "pencil", data: { points: [{ x: 0, y: 0 }, { x: 3, y: 4 }], color: "blue" } },
     { type: "line", data: { points: [{ x: 0, y: 0 }, { x: 3, y: 4 }], color: "blue" } },
     { type: "arrow", data: { points: [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 3, y: 4 }] } },
@@ -42,6 +44,8 @@ test("shapes that would break a client's repaint are refused", () => {
     { type: "rect", data: { x: 1, y: 2, width: 3, height: 4, label: 5 } },
     { type: "circle", data: { centerX: 1, centerY: 2, radius: 3, label: "x".repeat(MAX_TEXT_LENGTH + 1) } },
     { type: "line", data: { points: [{ x: 0, y: 0 }, { x: 0, y: 40 }], dashed: "yes" } },
+    { type: "rect", data: { x: 1, y: 2, width: 3, height: 4, fill: "yellow" } },
+    { type: "circle", data: { centerX: 1, centerY: 2, radius: 3, fill: true } },
     { type: "rect" },
   ];
   for (const body of poison) assert.equal(ok(shape(body)), false, JSON.stringify(body).slice(0, 80));

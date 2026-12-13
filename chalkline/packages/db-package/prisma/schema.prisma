@@ -3,7 +3,7 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
+  provider  = "postgresql"
   /// Runtime connection. On Neon, the pooled host (-pooler).
   url       = env("DATABASE_URL")
   /// Used by migrations: same database, no pooler (migrations need a stable connection).
@@ -33,29 +33,41 @@ model User {
   /// the lifetime of the token that is the only thing holding them.
   createdAt DateTime @default(now())
 
-  photo       String
-  rooms       Room[]
-  shapes      Shape[]
-  memberships RoomMember[]
-  files       File[]
-  notes       Note[]
-  aiKeys      AiKey[]
+  photo        String
+  rooms        Room[]
+  shapes       Shape[]      @relation("ShapeAuthor")
+  editedShapes Shape[]      @relation("ShapeEditor")
+  visits       BoardVisit[]
+  memberships  RoomMember[]
+  files        File[]
+  notes        Note[]
+  aiMessages   AiMessage[]
+  aiKeys       AiKey[]
 }
 
 model Room {
-  id        Int          @id @default(autoincrement())
+  id          Int          @id @default(autoincrement())
   /// Display name only; does not grant access.
-  slug      String       @unique
+  slug        String       @unique
   /// Random, unguessable link id (/canvas/<shareId>); knowing it lets someone
   /// join. Separate from `slug` so renames keep links working, and from `id`,
   /// which is sequential.
-  shareId   String       @unique @default(uuid())
-  adminId   String
-  admin     User         @relation(fields: [adminId], references: [id])
-  createdAt DateTime     @default(now())
-  shapes    Shape[]
-  members   RoomMember[]
-  notes     Note[]
+  shareId     String       @unique @default(uuid())
+  adminId     String
+  admin       User         @relation(fields: [adminId], references: [id])
+  createdAt   DateTime     @default(now())
+  /// The board was started without a name, so `slug` is a stand-in
+  /// ("Untitled board 7f3a"): auto-title may rename it once. Any rename clears it.
+  autoTitle   Boolean      @default(false)
+  /// What search last read this board as; null until it has. A different
+  /// print means the board changed and its chunks are stale.
+  searchPrint String?
+  shapes      Shape[]
+  members     RoomMember[]
+  notes       Note[]
+  aiMessages  AiMessage[]
+  visits      BoardVisit[]
+  chunks      BoardChunk[]
 
   /// dashboard lists rooms by owner
   @@index([adminId])
@@ -101,6 +113,8 @@ model File {
   height    Int
   /// bytes, as reported by the object store rather than by the client
   size      Int
+  /// what a vision model saw in the picture, for ChalkLine AI and for people who can't see it; null until described
+  altText   String?
   createdAt DateTime @default(now())
   /// Who first uploaded it; later uploaders of the same bytes are not
   /// recorded. Nullable for the same reason as Shape.userId: the bytes may be
@@ -129,12 +143,35 @@ model Shape {
   /// people's boards stay behind and stay editable - SetNull drops the
   /// authorship rather than the work.
   userId String?
-  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user   User?   @relation("ShapeAuthor", fields: [userId], references: [id], onDelete: SetNull)
+
+  /// When it was last changed, and by whom: what "since you were last here"
+  /// reports. Null until first changed. Set by the socket server's clock, as
+  /// Prisma fills `createdAt` there too, so the two compare fairly.
+  editedAt   DateTime?
+  editedById String?
+  editedBy   User?     @relation("ShapeEditor", fields: [editedById], references: [id], onDelete: SetNull)
 
   room Room @relation(fields: [roomId], references: [id])
 
   /// Board load: a room's shapes, oldest first
   @@index([roomId, createdAt])
+  /// what changed on a board since someone's last visit
+  @@index([roomId, editedAt])
+}
+
+/// When someone last left a board, for "since you were last here".
+/// Written by the socket server when they leave.
+model BoardVisit {
+  roomId Int
+  userId String
+  seenAt DateTime
+  room   Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, userId])
+  /// account deletion finds a user's visits
+  @@index([userId])
 }
 
 /// A private sticky note: one per person per board, seen only by its author.
@@ -153,6 +190,55 @@ model Note {
   @@index([userId])
 }
 
+/// One line of someone's private chat with the AI about a board: only its
+/// author ever reads it. It goes with the board or the account.
+model AiMessage {
+  id        Int      @id @default(autoincrement())
+  roomId    Int
+  userId    String
+  /// "user" or "assistant"
+  role      String
+  text      String
+  createdAt DateTime @default(now())
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// your chat on a board, in order
+  @@index([roomId, userId, id])
+  /// account deletion finds a user's chats on other people's boards
+  @@index([userId])
+}
+
+/// A piece of a board as search reads it: the words of shapes that sit
+/// together. Rebuilt when the board changes, and gone with it.
+model BoardChunk {
+  id       Int           @id @default(autoincrement())
+  roomId   Int
+  /// hash of the board's name, these shapes and these words: an unchanged piece keeps its row and its vectors
+  key      String
+  /// the shapes whose words these are, for opening the board at the match
+  shapeIds String[]
+  text     String
+  /// the same in lower case: what word matching reads
+  folded   String
+  room     Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  vectors  ChunkVector[]
+
+  /// one person's chunks are found by room; also keeps two searches reading a board at once from storing a piece twice
+  @@unique([roomId, key])
+}
+
+/// One embedding of a chunk per embedding model ("openai:text-embedding-3-small");
+/// everyone whose key is that provider's shares it. Read and written with raw SQL.
+model ChunkVector {
+  chunkId   Int
+  model     String
+  embedding Unsupported("vector(768)")
+  chunk     BoardChunk                 @relation(fields: [chunkId], references: [id], onDelete: Cascade)
+
+  @@id([chunkId, model])
+}
+
 /// A user's own API key for an AI provider, encrypted (see AISuperpower.md).
 model AiKey {
   id           String    @id @default(uuid())
@@ -166,6 +252,8 @@ model AiKey {
   keyVersion   Int       @default(1)
   last4        String
   defaultModel String?
+  /// the model that makes images with this key, for OpenAI and Gemini keys; null when none was chosen
+  imageModel   String?
   isDefault    Boolean   @default(false)
   createdAt    DateTime  @default(now())
   lastUsedAt   DateTime?

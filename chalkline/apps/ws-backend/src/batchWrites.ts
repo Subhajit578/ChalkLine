@@ -46,9 +46,12 @@ export function chunk<T>(items: T[], size: number): T[][] {
  */
 export async function updateShapesBatch(
   roomId: number,
-  updates: ShapeUpdate[]
+  updates: ShapeUpdate[],
+  userId: string
 ): Promise<number> {
   let changed = 0;
+  // this process's clock in UTC, as Prisma stores createdAt, whatever the session's time zone
+  const now = new Date().toISOString();
 
   for (const batch of chunk(updates, WRITE_CHUNK)) {
     const rows = batch.map(
@@ -56,7 +59,7 @@ export async function updateShapesBatch(
     );
     const affected = await prismaClient.$executeRaw`
       UPDATE "public"."Shape" AS s
-      SET "data" = v.data
+      SET "data" = v.data, "editedAt" = ${now}::timestamptz AT TIME ZONE 'UTC', "editedById" = ${userId}
       FROM (VALUES ${Prisma.join(rows)}) AS v(id, type, data)
       WHERE s."id" = v.id AND s."type" = v.type AND s."roomId" = ${roomId}
     `;

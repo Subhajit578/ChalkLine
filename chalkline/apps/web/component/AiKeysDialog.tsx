@@ -59,7 +59,7 @@ export function AiKeysDialog({ onClose }: { onClose: () => void }) {
         ...(provider === "openai-compatible" && { baseUrl }),
       });
       setKeys((ks) => [...(ks ?? []), saved.key]);
-      setModels((m) => ({ ...m, [saved.key.id]: { models: saved.models, cannotDraw: saved.cannotDraw } }));
+      setModels((m) => ({ ...m, [saved.key.id]: { models: saved.models, imageModels: saved.imageModels, cannotDraw: saved.cannotDraw } }));
       setAdding(false);
       setOpenId(saved.key.id);
       setLabel("");
@@ -117,6 +117,14 @@ export function AiKeysDialog({ onClose }: { onClose: () => void }) {
           ChalkLine AI runs on your own provider key, so you only pay your provider. Keys are stored encrypted and
           never shown again after you save them.
         </p>
+        <p className="pu-dialog-text">
+          Your default model also describes the images you add to boards, so ChalkLine AI can read them. Each image
+          goes to that model's provider once.
+        </p>
+        <p className="pu-dialog-text">
+          Searching by meaning uses your default key if it&apos;s OpenAI or Gemini, else your first one that is. It
+          sends the words on boards you can open, and what you search for, to that provider.
+        </p>
 
         {keys === null && !error && <p className="pu-dialog-text">Loading…</p>}
         {keys && keys.length > 0 && (
@@ -170,6 +178,26 @@ export function AiKeysDialog({ onClose }: { onClose: () => void }) {
                           </option>
                         ))}
                       </select>
+                      {(models[key.id]?.imageModels.length ?? 0) + (key.imageModel ? 1 : 0) > 0 && (
+                        <>
+                          <label className="pu-key-label" htmlFor={`image-model-${key.id}`}>
+                            Model that makes images (Image… on the Draw tab)
+                          </label>
+                          <select
+                            id={`image-model-${key.id}`}
+                            className="pu-input"
+                            value={key.imageModel ?? ""}
+                            onChange={(e) => change(key, { imageModel: e.target.value || null })}
+                          >
+                            <option value="">Don&apos;t make images</option>
+                            {(models[key.id]?.imageModels ?? [key.imageModel!]).map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      )}
                       <div className="pu-key-actions">
                         {!key.isDefault && (
                           <button type="button" className="pu-btn" onClick={() => change(key, { isDefault: true })}>

@@ -44,7 +44,19 @@ export interface Guard {
 }
 
 export declare function createGuard(options: GuardOptions): Guard;
+
+/** At most `concurrency` calls at once and `queueLimit` waiting; past that, run() throws. No breaker, no timeout. */
+export interface Limiter {
+  run<T>(fn: () => Promise<T>): Promise<T>;
+  readonly active: number;
+  readonly queued: number;
+}
+export declare function createLimiter(name: string, concurrency: number, queueLimit: number): Limiter;
 export declare function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T>;
+/** `fn`, and once more if its error passes `again`: only for calls that are safe to run twice. */
+export declare function retryOnce<T>(fn: () => Promise<T>, again: (err: unknown) => boolean): Promise<T>;
+/** Whether a Prisma operation only reads; raw SQL never counts. */
+export declare function isRead(operation: string): boolean;
 export declare const CLOSED: "closed";
 export declare const OPEN: "open";
 export declare const HALF_OPEN: "half-open";

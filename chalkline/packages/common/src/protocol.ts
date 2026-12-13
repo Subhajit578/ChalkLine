@@ -40,6 +40,7 @@ const Color = z.string().max(40).optional();
 
 const Box = { x: Coord, y: Coord, width: Coord, height: Coord, color: Color };
 const Label = z.string().min(1).max(MAX_TEXT_LENGTH).optional();
+const Fill = z.enum(["none", "solid"]).optional();
 
 /**
  * Geometry stored in `data` for each shape type: the `Shape` union in
@@ -50,9 +51,11 @@ export const SHAPE_DATA = {
   // `kind` draws a different outline in the same box; absent is a plain
   // rectangle or circle, which is also how a client that predates it shows one.
   // `label` is the words inside, part of the shape so they move with it; an
-  // older client draws the outline without them
-  rect: z.object({ ...Box, kind: z.enum(["rhombus", "parallelogram", "triangle", "cylinder"]).optional(), label: Label }),
-  circle: z.object({ centerX: Coord, centerY: Coord, radius: Coord, color: Color, kind: z.enum(["sphere"]).optional(), label: Label }),
+  // older client draws the outline without them. `fill` (only the AI sets it)
+  // is "none" for an outline alone or "solid" for a tint of its colour;
+  // absent, or on a client that predates it, the shape is hatched
+  rect: z.object({ ...Box, kind: z.enum(["rhombus", "parallelogram", "triangle", "cylinder"]).optional(), label: Label, fill: Fill }),
+  circle: z.object({ centerX: Coord, centerY: Coord, radius: Coord, color: Color, kind: z.enum(["sphere"]).optional(), label: Label, fill: Fill }),
   pencil: z.object({ points: Points, color: Color }),
   // `dashed` draws it in dashes (an AI sequence diagram's lifelines and
   // replies); a client that predates it draws it solid

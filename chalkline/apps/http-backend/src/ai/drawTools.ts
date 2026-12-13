@@ -5,6 +5,10 @@ import type { Tool, ToolCall } from "./types";
 import { layoutFlow } from "./layout/flow";
 import { layoutTree, treeOf } from "./layout/tree";
 import { layoutSequence } from "./layout/sequence";
+import { layoutNotes, type Frame } from "./layout/notes";
+import { layoutCallouts } from "./layout/callouts";
+import { layoutWireframe, type Device, type Leaf, type Part, type PartKind, type WireLink, type WireScreen } from "./layout/wireframe";
+import { CHAR_WIDTH, clip, wrap } from "./layout/text";
 
 // the web app's DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE and LINE_HEIGHT, so AI text looks like anyone's;
 // copied because the web app depends on no @repo package, and drawTools.test.ts fails if they drift
@@ -12,8 +16,6 @@ export const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 export const FONT_SIZE = 20;
 export const LINE_HEIGHT = 1.25;
 const TEXT_SIZES = { small: 16, medium: 20, large: 32 } as const;
-// the server cannot measure text, so a label's width is estimated from its length
-const CHAR_WIDTH = 0.55;
 const ARROW_GAP = 6;
 // room between a label and its outline: the web app's LABEL_PAD (draw/labels.ts), which lays the words out; drawTools.test.ts checks
 export const PAD = 10;
@@ -55,6 +57,58 @@ const BRANCH_COLORS = ["blue", "green", "amber", "purple", "red"] as const;
 // words past these are cut short in code: the schema's limits are loose because one call over them would lose the whole chart
 const STEP_WORDS = 60;
 const EDGE_WORDS = 40;
+const NOTE_WORDS = 80;
+const NOTE_TITLE_WORDS = 40;
+// every sticky note is this wide, and at least this tall
+const NOTE = { w: 180, h: 120 };
+const PALETTE = new Set(["ink", "red", "blue", "green", "amber", "purple"]);
+// what a colour word nearest the palette is, for a model that names a colour it doesn't have
+const COLOR_WORDS: Record<string, string> = {
+  yellow: "amber", orange: "amber", gold: "amber", brown: "amber",
+  pink: "red", crimson: "red", magenta: "red",
+  violet: "purple", lilac: "purple", lavender: "purple",
+  navy: "blue", cyan: "blue", teal: "blue", sky: "blue",
+  lime: "green", olive: "green", mint: "green",
+  grey: "ink", gray: "ink", black: "ink", white: "ink",
+};
+// a group of notes with no colour of its own takes the next of these that no other group has
+const NOTE_COLORS = ["amber", "blue", "green", "purple", "red"] as const;
+// a wireframe's limits: past them the rest is dropped and counted
+const WIRE_LIMITS = { screens: 4, parts: 20, list: 8, tabs: 5, row: 4, card: 3, nav: { phone: 5, desktop: 8 } };
+// the most characters each kind of words keeps
+const WIRE_WORDS: Record<PartKind | "title" | "header" | "nav" | "link label" | "item" | "line", number> = {
+  heading: 80, text: 300, link: 40, button: 30, input: 40, checkbox: 60, image: 40, list: 60, card: 40, tabs: 20,
+  divider: 0, avatar: 30, box: 60, title: 40, header: 40, nav: 20, "link label": 40, item: 60, line: 100,
+};
+// a model's names for the parts it draws, as the kinds the layout knows; a name ending in one counts too (submitButton)
+const PART_WORDS: Record<string, PartKind | "row"> = {
+  heading: "heading", title: "heading", headline: "heading", h1: "heading", h2: "heading", h3: "heading",
+  text: "text", paragraph: "text", body: "text", label: "text", caption: "text", subtitle: "text", description: "text", copy: "text",
+  link: "link", anchor: "link",
+  button: "button", btn: "button", cta: "button",
+  input: "input", field: "input", textfield: "input", textbox: "input", textarea: "input", password: "input", email: "input",
+  search: "input", searchbar: "input", select: "input", dropdown: "input", date: "input",
+  checkbox: "checkbox", check: "checkbox", toggle: "checkbox", switch: "checkbox", radio: "checkbox",
+  image: "image", img: "image", photo: "image", picture: "image", banner: "image", hero: "image", map: "image", video: "image",
+  chart: "image", graph: "image", illustration: "image", logo: "image",
+  list: "list", menu: "list", table: "list",
+  card: "card", tile: "card", panel: "card",
+  tabs: "tabs", tab: "tabs", segmented: "tabs", chips: "tabs", filters: "tabs",
+  divider: "divider", separator: "divider", hr: "divider", rule: "divider",
+  avatar: "avatar", profile: "avatar", user: "avatar",
+  row: "row", columns: "row", group: "row", grid: "row",
+};
+
+const WirePart = z.object({
+  type: z.string().max(100).describe("heading, text, link, button, input, checkbox, image, list, card, tabs, divider, avatar or row"),
+  text: z
+    .string()
+    .max(1000)
+    .optional()
+    .describe("Its words: a heading's or a button's, what an input asks for, what an image shows, a card's title, a person's name"),
+  items: z.array(z.string().max(500)).max(100).optional().describe("A list's rows, a card's lines or the tabs' names"),
+  primary: z.boolean().optional().describe("true for the screen's main button"),
+});
 
 export const DRAW_TOOLS: Tool[] = [
   {
@@ -169,7 +223,56 @@ export const DRAW_TOOLS: Tool[] = [
         .optional(),
     }),
   },
+  {
+    name: "wireframe",
+    description: "Draw the screens asked for as a wireframe in one call, and only those: one screen with no links when one is named, such as a dashboard or a login page. Each screen's parts from top to bottom, and arrows between screens. The app sizes and places everything.",
+    schema: z.object({
+      device: z.string().max(100).optional().describe("phone, or desktop for a website, web app or anything on a computer"),
+      screens: z
+        .array(
+          z.object({
+            id: z.string().max(100).optional().describe("A short name of your choice, so links can point at this screen"),
+            title: z.string().max(300).optional().describe("The screen's name, such as Log in"),
+            header: z.string().max(300).optional().describe("The words in the bar along its top, such as the app's name"),
+            nav: z.array(z.string().max(100)).max(50).optional().describe("The app's main sections: a tab bar along the bottom of a phone, a sidebar on a desktop. Naming a section here doesn't draw it"),
+            body: z.array(WirePart.extend({ parts: z.array(WirePart).max(50).optional().describe("A row's parts, side by side") })).max(200).optional(),
+          })
+        )
+        .min(1)
+        .max(50)
+        .describe("Only the screens the request names or clearly needs: one for a dashboard or a login page"),
+      links: z
+        .array(
+          z.object({
+            from: z.string().max(300).describe("A screen's id"),
+            to: z.string().max(300),
+            label: z.string().max(300).optional().describe("What takes you there, such as Sign in"),
+          })
+        )
+        .max(100)
+        .optional(),
+    }),
+  },
+  {
+    name: "sticky_notes",
+    description: "Put up sticky notes in one call, such as ideas, risks or questions, grouped by theme. The app sizes, colours and places them.",
+    schema: z.object({
+      groups: z
+        .array(
+          z.object({
+            title: z.string().max(300).optional().describe("The theme in a word or two; left out when there is only one group"),
+            color: z.string().max(100).optional().describe("ink, blue, green, amber, red or purple"),
+            notes: z.array(z.string().max(1000)).max(200).describe("One short idea per note"),
+          })
+        )
+        .min(1)
+        .max(100),
+    }),
+  },
 ];
+
+/** Brainstorm's one tool: it can only put up notes, whatever the board it reads says. */
+export const NOTE_TOOLS = DRAW_TOOLS.filter((t) => t.name === "sticky_notes");
 
 export type NewShape = { type: string; data: Record<string, unknown> };
 type Outline = "box" | "diamond" | "slant" | "circle";
@@ -602,11 +705,256 @@ function sequenceShapes({ participants, messages = [] }: Sequence): { shapes: Ne
   return { shapes: storable, dropped: dropped + drawn.length - storable.length };
 }
 
+/**
+ * Each group's colour: a palette name as given, a colour word as the nearest
+ * one (light blue is blue, yellow is amber), anything else - a hex, a typo,
+ * nothing - the next of NOTE_COLORS that no group has yet.
+ */
+export function noteColors(asked: (string | undefined)[]): string[] {
+  const named = asked.map((c) => {
+    for (const word of (c ?? "").toLowerCase().split(/[^a-z]+/)) {
+      if (PALETTE.has(word)) return word;
+      if (Object.hasOwn(COLOR_WORDS, word)) return COLOR_WORDS[word]!;
+    }
+    return null;
+  });
+  const free = NOTE_COLORS.filter((c) => !named.includes(c));
+  const turn = free.length ? free : NOTE_COLORS;
+  let next = 0;
+  return named.map((c) => c ?? turn[next++ % turn.length]!);
+}
+
+type Notes = { groups: { title?: string; color?: string; notes: string[] }[] };
+
+/**
+ * A sticky_notes call → its shapes: each group a frame in its colour with
+ * its title along the top, its notes tinted in the same colour inside it,
+ * as layout/notes.ts places them. Every note is the same size, tall enough
+ * for the longest. An empty note or group draws nothing and is counted;
+ * past MAX_DRAWN_SHAPES whole notes are kept in order, each group's frame
+ * and title before its first note.
+ */
+function notesShapes({ groups }: Notes): { shapes: NewShape[]; dropped: number } {
+  let dropped = 0;
+  let room = MAX_DRAWN_SHAPES;
+  const kept: { title?: string; color: string; notes: string[] }[] = [];
+  const colors = noteColors(groups.map((g) => g.color));
+  groups.forEach((g, i) => {
+    const notes = g.notes.map((n) => n.trim()).filter(Boolean).map((n) => clip(n, NOTE_WORDS));
+    dropped += g.notes.length - notes.length;
+    const title = g.title?.trim() ? clip(g.title.trim().replace(/\s+/g, " "), NOTE_TITLE_WORDS) : undefined;
+    const fit = Math.min(notes.length, room - (title ? 2 : 1));
+    if (fit < 1) {
+      dropped += notes.length || 1;
+      return;
+    }
+    dropped += notes.length - fit;
+    room -= (title ? 2 : 1) + fit;
+    kept.push({ title, color: colors[i]!, notes: notes.slice(0, fit) });
+  });
+
+  // the browser wraps a note's words within its padding; a tenth to spare, as text runs wider than estimated
+  const inner = (NOTE.w - 2 * PAD) * 0.9;
+  const lines = Math.max(1, ...kept.flatMap((g) => g.notes.map((n) => wrap(n, inner, FONT_SIZE).length)));
+  const note = { width: NOTE.w, height: even(Math.max(NOTE.h, lines * FONT_SIZE * LINE_HEIGHT + 2 * PAD)) };
+  const out = layoutNotes(
+    kept.map((g) => ({ count: g.notes.length, ...(g.title !== undefined && { title: { width: textWidth(g.title), height: FONT_SIZE * LINE_HEIGHT } }) })),
+    note
+  );
+  const drawn = kept.flatMap((g, i): NewShape[] => {
+    const frame = out.frames[i]!;
+    const title = out.titles[i];
+    return [
+      { type: "rect", data: { ...frame, color: g.color, fill: "none" } },
+      ...(title && g.title !== undefined ? [labelText(title.x, title.y, g.title)] : []),
+      ...g.notes.map((label, k): NewShape => ({ type: "rect", data: { ...out.notes[i]![k]!, ...note, color: g.color, fill: "solid", label } })),
+    ];
+  });
+  const shapes = drawn.map((shape) => rounded(shape) as NewShape).filter(isStorable);
+  return { shapes, dropped: dropped + drawn.length - shapes.length };
+}
+
+/**
+ * Labels for an image's parts: red tinted boxes holding the words, in a
+ * column each side of the image, and a red arrow from each to its part, as
+ * layout/callouts.ts places them. Every label is the same size, tall enough
+ * for the longest. `box` is the image on the board; each part's box is
+ * fractions of it.
+ */
+export function annotateShapes(box: Frame, parts: { label: string; box: [number, number, number, number] }[]): NewShape[] {
+  const inner = (NOTE.w - 2 * PAD) * 0.9;
+  const lines = Math.max(1, ...parts.map((p) => wrap(p.label, inner, FONT_SIZE).length));
+  const label = { width: NOTE.w, height: even(lines * FONT_SIZE * LINE_HEIGHT + 2 * PAD) };
+  const targets = parts.map(({ box: [l, t, r, b] }) => ({ x: box.x + l * box.width, y: box.y + t * box.height, width: (r - l) * box.width, height: (b - t) * box.height }));
+  const out = layoutCallouts(box, targets, label);
+  const drawn = parts.flatMap((p, i): NewShape[] => [
+    { type: "rect", data: { ...out.labels[i]!, ...label, color: "red", fill: "solid", label: p.label } },
+    { type: "arrow", data: { points: out.arrows[i]!, color: "red" } },
+  ]);
+  return drawn.map((shape) => rounded(shape) as NewShape).filter(isStorable);
+}
+
+type WireArgs = {
+  device?: string;
+  screens: { id?: string; title?: string; header?: string; nav?: string[]; body?: (WirePartArgs & { parts?: WirePartArgs[] })[] }[];
+  links?: { from: string; to: string; label?: string }[];
+};
+type WirePartArgs = { type: string; text?: string; items?: string[]; primary?: boolean };
+
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
+/** What kind of part a model's name for it means: a name the layout knows, or one ending in such a name; anything else is a plain box. */
+export function partKind(type: string): PartKind | "row" {
+  const name = type.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (Object.hasOwn(PART_WORDS, name)) return PART_WORDS[name]!;
+  const end = Object.keys(PART_WORDS)
+    .filter((k) => k.length >= 4 && name.endsWith(k))
+    .sort((a, b) => b.length - a.length)[0];
+  return end ? PART_WORDS[end]! : "box";
+}
+
+/**
+ * A part as the model sent it → one the layout can place, its words cut to
+ * their limits, or null if there's nothing to draw. `count` hears how many
+ * pieces (rows, tabs, lines) were cut.
+ */
+function wirePart(p: WirePartArgs, device: Device, count: (n: number) => void): Leaf | null {
+  const kind = partKind(p.type);
+  if (kind === "row") return null;
+  const text = p.text?.trim().replace(/\s+/g, " ") ?? "";
+  const items = (p.items ?? []).map((i) => i.trim().replace(/\s+/g, " ")).filter(Boolean);
+  const keep = (most: number, length: number) => {
+    const kept = items.slice(0, most).map((i) => clip(i, length));
+    count(items.length - kept.length);
+    return kept;
+  };
+  const word = p.type.trim().toLowerCase().replace(/[^a-z ]/g, "");
+  const said = (fallback: string) => clip(text || fallback, WIRE_WORDS[kind]);
+  const leaf = (t: string, its: string[] = []): Leaf => ({ kind, text: t, items: its, primary: p.primary === true || /primary|cta/i.test(p.type) });
+  switch (kind) {
+    case "heading":
+    case "text":
+    case "link":
+      return text ? leaf(said("")) : null;
+    case "list": {
+      const rows = keep(WIRE_LIMITS.list, WIRE_WORDS.item);
+      return rows.length ? leaf("", rows) : null;
+    }
+    case "tabs": {
+      const tabs = keep(WIRE_LIMITS.tabs, WIRE_WORDS.tabs);
+      return tabs.length ? leaf("", tabs) : null;
+    }
+    case "card":
+      return leaf(said("Card"), keep(WIRE_LIMITS.card, WIRE_WORDS.line));
+    case "divider":
+      return leaf("");
+    case "button":
+      return leaf(said("Button"));
+    case "checkbox":
+      return leaf(said("Option"));
+    case "avatar":
+      return leaf(said("Name"));
+    // an input or image says what it is when the model didn't: Password, Map
+    case "input":
+      return leaf(said(word && word !== "input" ? capital(word) : "Input"));
+    case "image":
+      return leaf(said(word && word !== "image" ? capital(word) : "Image"));
+    default:
+      return leaf(said(word ? capital(word) : "Box"));
+  }
+}
+
+/**
+ * A wireframe call → its shapes, as layout/wireframe.ts places them: each
+ * screen a frame with its parts inside, links as arrows between frames,
+ * their words above. Every part's type is mapped (partKind) and its words
+ * cut short; whatever is past WIRE_LIMITS, a part with nothing to draw, and
+ * a link to an unknown screen, to itself or repeating another draw nothing
+ * and are counted. Past MAX_DRAWN_SHAPES whole screens are kept in order,
+ * each with the links it completes, except that a first screen too big on
+ * its own loses its last parts instead.
+ */
+function wireframeShapes({ device: asked, screens, links = [] }: WireArgs): { shapes: NewShape[]; dropped: number } {
+  const device: Device = /desk|web|site|laptop|computer|browser|tablet|\bpc\b|mac/i.test(asked ?? "") ? "desktop" : "phone";
+  let dropped = Math.max(0, screens.length - WIRE_LIMITS.screens);
+  const count = (n: number) => void (dropped += n);
+  const kept = screens.slice(0, WIRE_LIMITS.screens);
+  const laid: WireScreen[] = kept.map((s, i) => {
+    const body: Part[] = [];
+    for (const p of s.body ?? []) {
+      if (body.length === WIRE_LIMITS.parts) {
+        dropped++;
+        continue;
+      }
+      if (partKind(p.type) === "row") {
+        const parts = (p.parts ?? []).map((q) => wirePart(q, device, count)).filter((q): q is Leaf => q !== null);
+        dropped += (p.parts?.length ?? 0) - parts.length;
+        dropped += Math.max(0, parts.length - WIRE_LIMITS.row);
+        if (parts.length) body.push({ kind: "row", parts: parts.slice(0, WIRE_LIMITS.row) });
+        else dropped++;
+        continue;
+      }
+      const part = wirePart(p, device, count);
+      if (part) body.push(part);
+      else dropped++;
+    }
+    const nav = (s.nav ?? []).map((n) => n.trim()).filter(Boolean);
+    const navKept = nav.slice(0, WIRE_LIMITS.nav[device]).map((n) => clip(n, WIRE_WORDS.nav));
+    dropped += (s.nav?.length ?? 0) - navKept.length;
+    const header = s.header?.trim() ? clip(s.header.trim(), WIRE_WORDS.header) : undefined;
+    return { title: clip(s.title?.trim() || `Screen ${i + 1}`, WIRE_WORDS.title), ...(header !== undefined && { header }), nav: navKept, body };
+  });
+
+  // links name screens by id, or else by title
+  const find = (name: string) => {
+    const key = name.trim().toLowerCase();
+    const byId = kept.findIndex((s) => s.id?.trim().toLowerCase() === key);
+    return byId >= 0 ? byId : kept.findIndex((s) => s.title?.trim().toLowerCase() === key);
+  };
+  const seen = new Set<string>();
+  const joins: WireLink[] = [];
+  for (const l of links) {
+    const [from, to] = [find(l.from), find(l.to)];
+    const key = `${from}>${to}`;
+    if (from < 0 || to < 0 || from === to || seen.has(key)) {
+      dropped++;
+      continue;
+    }
+    seen.add(key);
+    joins.push({ from, to, ...(l.label?.trim() && { label: clip(l.label.trim(), WIRE_WORDS["link label"]) }) });
+  }
+
+  let out = layoutWireframe(device, laid, joins);
+  // a first screen too big to draw on its own loses its last parts, so something is always drawn
+  while (out.screens[0]!.length > MAX_DRAWN_SHAPES && laid[0]!.body.length > 0) {
+    laid[0]!.body.pop();
+    dropped++;
+    out = layoutWireframe(device, laid, joins);
+  }
+  const screenShapes = out.screens.map((pieces) =>
+    pieces.map((p): NewShape => (p.type === "text" ? { type: "text", data: { ...p.data, fontFamily: FONT } } : p))
+  );
+  const linkShapes = joins.map((l, i): NewShape[] => {
+    const { points, words } = out.links[i]!;
+    const arrow: NewShape = { type: "arrow", data: { points, color: "ink" } };
+    return words && l.label !== undefined ? [arrow, labelText(words.x, words.y, l.label)] : [arrow];
+  });
+  const completes = laid.map((): number[] => []);
+  joins.forEach((l, i) => completes[Math.max(l.from, l.to)]!.push(linkShapes[i]!.length));
+  const fit = fits(screenShapes.map((s) => s.length), completes);
+  dropped += out.cut + laid.length - fit + joins.filter((l) => Math.max(l.from, l.to) >= fit).length;
+  const drawn = [...screenShapes.slice(0, fit).flat(), ...linkShapes.filter((_, i) => Math.max(joins[i]!.from, joins[i]!.to) < fit).flat()];
+  const shapes = drawn.map((shape) => rounded(shape) as NewShape).filter(isStorable);
+  return { shapes, dropped: dropped + drawn.length - shapes.length };
+}
+
 // each diagram is laid out whole from one call
 const DIAGRAMS: Record<string, (args: any) => { shapes: NewShape[]; dropped: number }> = {
   flowchart: flowchartShapes,
   tree: treeShapes,
   sequence: sequenceShapes,
+  sticky_notes: notesShapes,
+  wireframe: wireframeShapes,
 };
 
 /**
@@ -620,11 +968,11 @@ const DIAGRAMS: Record<string, (args: any) => { shapes: NewShape[]; dropped: num
  * to an unknown id, a repeated id, anything the socket server would refuse,
  * and whole shapes past MAX_DRAWN_SHAPES.
  */
-export function toShapes(calls: ToolCall[]): { shapes: NewShape[]; dropped: number } {
+export function toShapes(calls: ToolCall[]): { shapes: NewShape[]; dropped: number; diagram?: string } {
   const diagram = calls.find((c) => Object.hasOwn(DIAGRAMS, c.name));
   if (diagram) {
     const { shapes, dropped } = DIAGRAMS[diagram.name]!(diagram.args);
-    return { shapes, dropped: dropped + calls.length - 1 };
+    return { shapes, dropped: dropped + calls.length - 1, diagram: diagram.name };
   }
   // each shape in the order drawn; an arrow waits for the later of its two ends
   const units: NewShape[] = [];

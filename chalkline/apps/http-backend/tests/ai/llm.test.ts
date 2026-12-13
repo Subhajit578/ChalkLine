@@ -1,10 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createLLM, validateToolCalls } from "../../src/ai/llm";
-import { ProviderError, send, type Fetch, type Provider } from "../../src/ai/providers";
+import { createLLM, validateToolCalls, withoutImages } from "../../src/ai/llm";
+import { EMBED_DIMS, EMBED_MODELS, ProviderError, send, type Fetch, type Provider } from "../../src/ai/providers";
+import { mockEmbed } from "../../src/ai/adapters/mock";
 import { THINKING_ROOM } from "../../src/ai/types";
 import { geminiSchema } from "../../src/ai/adapters/gemini";
-import { allConnected, DRAW_TOOLS, toShapes } from "../../src/ai/drawTools";
+import { allConnected, DRAW_TOOLS, NOTE_TOOLS, toShapes } from "../../src/ai/drawTools";
+import { readFileSync } from "node:fs";
+import { z } from "zod";
+import { join } from "node:path";
+import { BoardDigestSchema } from "@repo/common/types";
+import { boardText } from "../../src/ai/boardText";
+import { readDimensions, sniffImageType } from "../../src/imageSize";
+import { ASK_SYSTEM, CRITIQUE_SYSTEM, SUMMARY_SYSTEM, askPrompt } from "../../src/ai/prompts";
 import openaiReplies from "./fixtures/openai.json";
 import anthropicReplies from "./fixtures/anthropic.json";
 import geminiReplies from "./fixtures/gemini.json";
@@ -257,6 +265,8 @@ test("each provider's request is in its own dialect", async () => {
   assert.equal(bodies.anthropic.url, "https://api.anthropic.com/v1/messages");
   assert.ok(bodies.anthropic.body.tools[0].input_schema.properties.width);
   assert.equal(bodies.anthropic.headers["anthropic-version"], "2023-06-01");
+  // cached, tools and all: every round and every Draw re-sends the same few thousand tokens
+  assert.deepEqual(bodies.anthropic.body.system, [{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }]);
   assert.match(bodies.gemini.url, /models\/m-1:generateContent$/);
   assert.ok(bodies.gemini.body.tools[0].functionDeclarations[0].parameters.properties.x);
 });
@@ -305,6 +315,51 @@ test("validation refuses unknown tools and out-of-range arguments", () => {
   ]);
   assert.equal(valid.length, 1);
   assert.equal(rejected, 3);
+});
+
+test("a field sent as JSON text is read as JSON, through the same schema; other text is still refused", async () => {
+  // Claude's brainstorm: the whole { groups } object, as text, inside groups
+  const llm = createLLM({ provider: "anthropic", model: "m-1", apiKey: KEY, fetch: fakeFetch(anthropicReplies.notesAsText) });
+  const answer = await llm.generate({ ...ask, tools: NOTE_TOOLS });
+  assert.equal(typeof (answer.toolCalls[0]!.args as { groups: unknown }).groups, "string");
+  const { valid, rejected } = validateToolCalls(NOTE_TOOLS, answer.toolCalls);
+  assert.equal(rejected, 0);
+  const groups = (valid[0]!.args as { groups: { title?: string; notes: string[] }[] }).groups;
+  assert.deepEqual(groups.map((g) => [g.title, g.notes.length]), [["Flow Gaps", 5], ["Security", 4], ["UX/Process", 4]]);
+
+  const kept = (groups: unknown) => validateToolCalls(NOTE_TOOLS, [{ name: "sticky_notes", args: { groups } }]).valid.length;
+  assert.equal(kept(JSON.stringify([{ notes: ["Rate-limit logins"] }])), 1);
+  assert.equal(kept("Flow gaps: no retry limit"), 0);
+  assert.equal(kept('{"themes": [{ "notes": ["x"] }]}'), 0);
+  assert.equal(kept('[{ "notes": "not a list" }]'), 0);
+  // a call that was fine is left as it is, text that looks like JSON included
+  assert.deepEqual(validateToolCalls(DRAW_TOOLS, [{ name: "add_text", args: { x: 1, y: 2, text: "[1]", color: "ink" } }]).valid[0]!.args, { x: 1, y: 2, text: "[1]", color: "ink" });
+});
+
+test("a list's one item sent at the top level, beside the broken list, is put back as its item", async () => {
+  // Claude's wireframe: screens is a scrap of its own markup, and the one screen's fields sit beside it
+  const llm = createLLM({ provider: "anthropic", model: "m-1", apiKey: KEY, fetch: fakeFetch(anthropicReplies.wireframeSpilled) });
+  const answer = await llm.generate({ ...ask, tools: DRAW_TOOLS });
+  const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls);
+  assert.equal(rejected, 0);
+  const args = valid[0]!.args as { device: string; screens: { id?: string; title: string; header: string; nav: string[]; body: unknown[] }[] };
+  assert.deepEqual(Object.keys(args).sort(), ["device", "screens"]);
+  assert.equal(args.device, "desktop");
+  assert.deepEqual(args.screens.map((s) => [s.id, s.title, s.header, s.nav.length, s.body.length]), [[undefined, "Dashboard", "ShopAdmin", 5, 8]]);
+  assert.ok(toShapes(valid).shapes.length > 10);
+
+  const kept = (tools: Parameters<typeof validateToolCalls>[0], args: unknown) => validateToolCalls(tools, [{ name: tools[0]!.name, args }]).valid;
+  const notes = DRAW_TOOLS.filter((t) => t.name === "sticky_notes");
+  assert.deepEqual((kept(notes, { title: "Risks", notes: ["No retry limit"] })[0]!.args as { groups: unknown }).groups, [{ title: "Risks", notes: ["No retry limit"] }]);
+  const flow = DRAW_TOOLS.filter((t) => t.name === "flowchart");
+  const nodes = [{ id: "a", label: "Paid?" }, { id: "b", label: "Ship" }];
+  assert.deepEqual(kept(flow, { nodes, edges: "<parameter", from: "a", to: "b", label: "Yes" })[0]!.args, { nodes, edges: [{ from: "a", to: "b", label: "Yes" }] }, "a list that came whole is left alone");
+  assert.equal(kept(DRAW_TOOLS.filter((t) => t.name === "wireframe"), { screens: '\n<parameter name="id">dashboard' }).length, 0, "nothing beside it, nothing to put back");
+  // through .optional(), .default() and a pipe; a field the top level has too stays there
+  const step = z.object({ name: z.string(), title: z.string().optional() });
+  const plan = (steps: z.ZodType) => [{ name: "plan", description: "", schema: z.object({ title: z.string().optional(), steps }).transform((v) => v) }];
+  assert.deepEqual(kept(plan(z.array(step).min(1).optional()), { steps: "<parameter", name: "Ship", title: "Launch" })[0]!.args, { title: "Launch", steps: [{ name: "Ship" }] });
+  assert.deepEqual(kept(plan(z.array(step).min(1).default([{ name: "x" }])), { steps: [], name: "Ship" })[0]!.args, { steps: [{ name: "Ship" }] });
 });
 
 test("Gemini's schema keeps only what Gemini accepts", () => {
@@ -358,7 +413,216 @@ test("asked for a sequence, the mock draws a checkout with dashed lifelines and 
   assert.deepEqual([of("line").filter((s) => s.data.dashed).length, of("arrow").filter((s) => s.data.dashed).length], [4, 3]);
 });
 
+test("asked about a board, the mock names its boxes and its images, so a test can tell it read them", async () => {
+  const digest = BoardDigestSchema.parse(JSON.parse(readFileSync(join(process.cwd(), "../web/tests/draw/fixtures/digest.json"), "utf8")));
+  const ask = async (descriptions?: Map<string, string>) => {
+    const request = { system: ASK_SYSTEM, prompt: askPrompt(boardText(digest, descriptions), [], "What's on this board?"), maxTokens: 1500 };
+    return createLLM({ provider: "mock", model: "mock-large", apiKey: "x" }).generate(request);
+  };
+  const answer = await ask();
+  const boxes = "This board has 9 boxes: Valid?, Start, Enter password, Signed in, End, Checkout, Cart, Pay, Done.";
+  assert.equal(answer.text, `${boxes} Images: (not described)`);
+  assert.equal((await ask(new Map([["ab".repeat(32), "A photo."]]))).text, `${boxes} Images: A photo.`);
+  assert.deepEqual(answer.toolCalls, []);
+});
+
+test("asked for a summary or a critique, the mock says what reached it: the boxes, or what checking found", async () => {
+  const board = '<board>\nBoxes:\nn1 "Start" (circle)\nn2 "End" (circle)\n</board>';
+  const mock = createLLM({ provider: "mock", model: "mock-large", apiKey: "x" });
+  const summary = await mock.generate({ system: SUMMARY_SYSTEM, prompt: askPrompt(board, [], "Summarise this board"), maxTokens: 1500 });
+  assert.equal(summary.text, "This board shows Start, End.");
+  const found = ["An arrow from n1 points at nothing.", "n2 isn't connected to anything."];
+  const critique = await mock.generate({ system: CRITIQUE_SYSTEM, prompt: askPrompt(board, [], "Critique this board", found), maxTokens: 1500 });
+  assert.equal(critique.text, "Checking the board found:\n- An arrow from n1 points at nothing.\n- n2 isn't connected to anything.");
+});
+
 test("mock-small ignores tools, like a model that cannot draw", async () => {
   const answer = await createLLM({ provider: "mock", model: "mock-small", apiKey: "x" }).generate(ask);
   assert.deepEqual(answer.toolCalls, []);
+});
+
+// making images: the fixtures' image replies are shaped from each provider's docs (2026-12-13), not recorded
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+const refusedWith = (pattern: RegExp, status: number) => (err: unknown) => {
+  assert.ok(err instanceof ProviderError);
+  assert.match(err.message, pattern);
+  assert.equal(err.status, status);
+  return true;
+};
+
+test("openai: a GPT Image model is asked for one 1024 WebP and answers in base64; DALL·E is asked for base64", async () => {
+  const seen: Seen[] = [];
+  const made = await createLLM({ provider: "openai", model: "gpt-image-1.5", apiKey: KEY, fetch: fakeFetch(openaiReplies.image, 200, seen) }).image({ prompt: "a red bicycle" });
+  assert.equal(made.base64, PNG_1PX);
+  assert.match(seen[0]!.url, /\/v1\/images\/generations$/);
+  assert.deepEqual(seen[0]!.body, { model: "gpt-image-1.5", prompt: "a red bicycle", n: 1, size: "1024x1024", output_format: "webp" });
+  await createLLM({ provider: "openai", model: "dall-e-3", apiKey: KEY, fetch: fakeFetch(openaiReplies.image, 200, seen) }).image({ prompt: "x" });
+  assert.equal(seen[1]!.body.response_format, "b64_json");
+  assert.equal(seen[1]!.body.output_format, undefined);
+});
+
+test("openai: a safety refusal and a reply without an image are each said plainly", async () => {
+  const refused = { error: { code: "moderation_blocked", message: "Your request was rejected by the safety system." } };
+  const image = (reply: unknown, status = 200) => createLLM({ provider: "openai", model: "gpt-image-1.5", apiKey: KEY, fetch: fakeFetch(reply, status) }).image({ prompt: "x" });
+  await assert.rejects(image(refused, 400), refusedWith(/safety rules blocked it/, 422));
+  await assert.rejects(image({ data: [] }), refusedWith(/sent no image/, 422));
+  // any other 400 is still about the model chosen
+  await assert.rejects(image({ error: { code: "invalid_value" } }, 400), refusedWith(/check the model/, 400));
+});
+
+test("gemini: asked for an image as well as text, its image part is the answer; a block is said plainly", async () => {
+  const seen: Seen[] = [];
+  const llm = (reply: unknown) => createLLM({ provider: "gemini", model: "gemini-2.5-flash-image", apiKey: KEY, fetch: fakeFetch(reply, 200, seen) });
+  assert.equal((await llm(geminiReplies.image).image({ prompt: "a red bicycle" })).base64, PNG_1PX);
+  assert.match(seen[0]!.url, /models\/gemini-2\.5-flash-image:generateContent$/);
+  assert.deepEqual(seen[0]!.body.generationConfig, { responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: "1:1" } });
+  await assert.rejects(llm(geminiReplies.imageBlocked).image({ prompt: "x" }), refusedWith(/safety rules blocked it/, 422));
+  await assert.rejects(llm({ candidates: [{ content: { parts: [{ text: "I can't." }] }, finishReason: "STOP" }] }).image({ prompt: "x" }), refusedWith(/sent no image/, 422));
+});
+
+test("anthropic can't make images, and says so before any call", async () => {
+  const seen: Seen[] = [];
+  await assert.rejects(
+    createLLM({ provider: "anthropic", model: "claude-opus-5-5", apiKey: KEY, fetch: fakeFetch({}, 200, seen) }).image({ prompt: "x" }),
+    refusedWith(/can't make images/, 400),
+  );
+  assert.equal(seen.length, 0);
+});
+
+test("the mock makes a 512-pixel PNG, its own for each prompt", async () => {
+  const mock = createLLM({ provider: "mock", model: "mock-image", apiKey: "" });
+  const [a, b] = await Promise.all([mock.image({ prompt: "a red fox" }), mock.image({ prompt: "a red hen" })]);
+  const bytes = Buffer.from(a.base64, "base64");
+  assert.deepEqual(readDimensions(bytes), { width: 512, height: 512 });
+  assert.equal(sniffImageType(bytes), "image/png");
+  assert.notEqual(a.base64, b.base64);
+});
+
+// embeddings: the fixtures' embed replies are shaped from each provider's docs (2026-12-13), not recorded. They hold
+// each vector as LAST_REPLY writes it, "<768 numbers>", so a recorded reply can be pasted in as it is
+/** A recorded reply with its vectors put back: the nth one starts with n, so the order they come back in shows. */
+function withVectors(reply: unknown, length?: number): any {
+  let n = 0;
+  const fill = (value: unknown): unknown => {
+    const size = typeof value === "string" ? /^<(\d+) numbers>$/.exec(value)?.[1] : undefined;
+    if (size) return Array.from({ length: length ?? Number(size) }, (_, i) => (i === 0 ? ++n : 0.5));
+    if (Array.isArray(value)) return value.map(fill);
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v)]));
+    return value;
+  };
+  return fill(reply);
+}
+const pieces = { inputs: [{ title: "Roadmap", text: "Rate limiting" }, { text: "Token bucket" }], kind: "document" as const };
+const embedder = (provider: "openai" | "gemini", reply: unknown, status = 200, seen: Seen[] = []) =>
+  createLLM({ provider, model: EMBED_MODELS[provider]!, apiKey: KEY, fetch: fakeFetch(reply, status, seen) });
+
+test("openai: pieces are embedded under their board's name, a question as typed, and vectors come back in the inputs' order", async () => {
+  const seen: Seen[] = [];
+  const vectors = await embedder("openai", withVectors(openaiReplies.embed), 200, seen).embed(pieces);
+  assert.match(seen[0]!.url, /\/v1\/embeddings$/);
+  assert.deepEqual(seen[0]!.body, { model: "text-embedding-3-small", input: ["Roadmap\n\nRate limiting", "Token bucket"], dimensions: 768, encoding_format: "float" });
+  assert.ok(JSON.stringify(seen[0]!.headers).includes(KEY) && !seen[0]!.url.includes(KEY));
+  // the reply lists input 1 before input 0
+  assert.deepEqual(vectors.map((v) => [v.length, v[0]]), [[768, 2], [768, 1]]);
+  await embedder("openai", withVectors({ data: [openaiReplies.embed.data[0]] }), 200, seen).embed({ inputs: [{ title: "ignored", text: "how do we throttle?" }], kind: "query" });
+  assert.deepEqual(seen[1]!.body.input, ["how do we throttle?"]);
+});
+
+test("gemini: one request a text, the task written into it, each asked for 768 numbers", async () => {
+  const seen: Seen[] = [];
+  const vectors = await embedder("gemini", withVectors(geminiReplies.embed), 200, seen).embed(pieces);
+  assert.match(seen[0]!.url, /models\/gemini-embedding-2:batchEmbedContents$/);
+  assert.equal(seen[0]!.headers["x-goog-api-key"], KEY);
+  assert.deepEqual(seen[0]!.body, {
+    requests: [
+      { model: "models/gemini-embedding-2", content: { parts: [{ text: "title: Roadmap | text: Rate limiting" }] }, output_dimensionality: 768 },
+      { model: "models/gemini-embedding-2", content: { parts: [{ text: "title: none | text: Token bucket" }] }, output_dimensionality: 768 },
+    ],
+  });
+  assert.deepEqual(vectors.map((v) => [v.length, v[0]]), [[768, 1], [768, 2]]);
+  await embedder("gemini", withVectors({ embeddings: [geminiReplies.embed.embeddings[0]] }), 200, seen).embed({ inputs: [{ text: "how do we throttle?" }], kind: "query" });
+  assert.deepEqual(seen[1]!.body.requests[0].content, { parts: [{ text: "task: search result | query: how do we throttle?" }] });
+});
+
+test("embed: a reply that isn't one whole vector an input is refused, and a longer vector is cut to size", async () => {
+  const unreadable = refusedWith(/could not read/, 502);
+  for (const provider of ["openai", "gemini"] as const) {
+    const reply = withVectors(REPLIES[provider].embed);
+    const first = provider === "openai" ? reply.data[0] : reply.embeddings[0];
+    const vector: unknown[] = provider === "openai" ? first.embedding : first.values;
+    const embed = (r: unknown) => embedder(provider, r).embed(pieces);
+    // too few vectors
+    await assert.rejects(embedder(provider, reply).embed({ ...pieces, inputs: [...pieces.inputs, { text: "a third" }] }), unreadable);
+    // a number short, then not a number at all (JSON has no NaN: a broken reply carries null or words)
+    vector.pop();
+    await assert.rejects(embed(reply), unreadable);
+    vector.push(null);
+    await assert.rejects(embed(reply), unreadable);
+    vector.splice(-1, 1, "0.5");
+    await assert.rejects(embed(reply), unreadable);
+    // a number no 4-byte float holds would fail the write that stores it
+    vector.splice(-1, 1, 1e300);
+    await assert.rejects(embed(reply), unreadable);
+    // nothing but zeros points nowhere
+    vector.fill(0);
+    await assert.rejects(embed(reply), unreadable);
+    for (const broken of [{}, { data: "none", embeddings: "none" }, { data: [{}, {}], embeddings: [{}, {}] }, null]) await assert.rejects(embed(broken), unreadable);
+    // the size option ignored: the opening 768 numbers are the vector
+    const long = await embed(withVectors(REPLIES[provider].embed, 3072));
+    assert.deepEqual(long.map((v) => v.length), [768, 768]);
+  }
+});
+
+test("embed: a refused or rate-limited key says so, and a request turned down doesn't blame a model nobody chose", async () => {
+  const embed = (status: number) => embedder("openai", { error: { message: `bad ${KEY}` } }, status).embed(pieces);
+  await assert.rejects(embed(401), refusedWith(/That key was refused by OpenAI/, 400));
+  await assert.rejects(embed(429), refusedWith(/OpenAI is rate limiting this key/, 429));
+  await assert.rejects(embed(404), refusedWith(/may not be allowed to use text-embedding-3-small$/, 400));
+  await assert.rejects(embedder("gemini", {}, 400).embed(pieces), refusedWith(/Gemini rejected the request - this key may not be allowed to use gemini-embedding-2/, 400));
+});
+
+test("embed: a provider with no embedding model is refused before any call", async () => {
+  assert.deepEqual(Object.keys(EMBED_MODELS).sort(), ["gemini", "mock", "openai"]);
+  for (const provider of ["anthropic", "openai-compatible"] as const) {
+    const seen: Seen[] = [];
+    const llm = createLLM({ provider, model: "any", apiKey: KEY, baseUrl: "http://localhost:11434/v1", fetch: fakeFetch({}, 200, seen) });
+    await assert.rejects(llm.embed(pieces), refusedWith(/no model for searching by meaning/, 400));
+    assert.equal(seen.length, 0);
+  }
+});
+
+test("withoutImages: a vector is kept as its length, a short list of numbers as it is", () => {
+  const vector = Array.from({ length: 768 }, () => 0.25);
+  assert.deepEqual(withoutImages({ data: [{ index: 0, embedding: vector }], box: [1, 2, 3, 4] }), { data: [{ index: 0, embedding: "<768 numbers>" }], box: [1, 2, 3, 4] });
+});
+
+test("the mock embeds by the words a text shares: the same text the same vector, a stand-in close, a stranger far", async () => {
+  const cosine = (a: number[], b: number[]) => a.reduce((sum, x, i) => sum + x * b[i]!, 0) / (Math.hypot(...a) * Math.hypot(...b));
+  const embed = (...texts: string[]) => mockEmbed(texts, EMBED_DIMS);
+  const [limiting, again, throttling, zebra, piece, signIn] = embed("Rate limiting", "rate  LIMITING!", "throttling", "Zebra migration plan", "Rate limiting q1 Token bucket, 100 requests a minute", "Sign in with a password");
+  assert.equal(limiting!.length, EMBED_DIMS);
+  assert.deepEqual(limiting, again);
+  assert.deepEqual(throttling, limiting);
+  assert.ok(Math.abs(cosine(limiting!, zebra!)) < 0.15);
+  // nine words holding the two searched for: over search's floor of 0.25 for the mock
+  assert.ok(cosine(throttling!, piece!) > 0.4);
+  assert.ok(cosine(embed("login")[0]!, signIn!) > 0.4);
+  // through createLLM it is the same vector, whatever the title
+  const llm = createLLM({ provider: "mock", model: EMBED_MODELS.mock!, apiKey: "" });
+  assert.deepEqual(await llm.embed({ inputs: [{ title: "Any board", text: "Rate limiting" }], kind: "document" }), [limiting]);
+  // a question marked ⚠ is turned away, a piece of a board never
+  await assert.rejects(llm.embed({ inputs: [{ text: "quota ⚠" }], kind: "query" }), refusedWith(/Mock is rate limiting this key/, 429));
+  assert.equal((await llm.embed({ inputs: [{ text: "quota ⚠" }], kind: "document" })).length, 1);
+  // no words is still a direction, so its likeness to anything is a number
+  assert.ok(embed("?!")[0]!.some((n) => n !== 0));
+  // texts with no word in common stay under the floor, short or long: 400 pairs of made-up words and sentences
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const text = (words: number, tag: string) => Array.from({ length: words }, () => `${tag}${Math.floor(random() * 1e9).toString(36)}`).join(" ");
+  let highest = 0;
+  for (let i = 0; i < 400; i++) {
+    const [a, b] = embed(text(1 + Math.floor(random() * (i % 2 ? 3 : 60)), "a"), text(1 + Math.floor(random() * (i % 4 < 2 ? 3 : 200)), "b"));
+    highest = Math.max(highest, cosine(a!, b!));
+  }
+  assert.ok(highest < 0.25, `two texts with no word in common scored ${highest}`);
 });

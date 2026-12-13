@@ -1,9 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import axios from "axios";
 import { Canvas } from "./Canvas";
-import { getToken, installSessionGuard } from "@/lib/session";
+import { getToken, installSessionGuard, readClaims } from "@/lib/session";
 import { API_URL } from "@/lib/config";
 import { errorStatus } from "@/lib/errors";
 import { RoomConnection, type ConnectionStatus } from "@/draw/connection";
@@ -18,7 +18,9 @@ export function RoomCanvas() {
   const params = useParams<{ slug: string }>();
   const key = typeof params?.slug === "string" ? params.slug : "";
 
-  const [room, setRoom] = useState<{ id: string; name: string } | null>(null);
+  const [room, setRoom] = useState<{ id: string; name: string; autoTitle: boolean } | null>(null);
+  // any rename, auto-title's own or an undo of it, ends auto-title for good
+  const rename = useCallback((name: string) => setRoom((current) => current && { ...current, name, autoTitle: false }), []);
   const [connection, setConnection] = useState<RoomConnection | null>(null);
   const [status, setStatus] = useState<{ status: ConnectionStatus; message?: string }>({
     status: "connecting",
@@ -59,7 +61,9 @@ export function RoomCanvas() {
           setStatus({ status: next, message });
           if (next === "online") setOpened(true);
         });
-        setRoom({ id: String(joined.id), name: joined.slug });
+        // only the owner's tab names a board, and only one that started without a name
+        const mine = joined.adminId === readClaims(token)?.userId;
+        setRoom({ id: String(joined.id), name: joined.slug, autoTitle: joined.autoTitle === true && mine });
         setConnection(opening);
       })
       .catch((err) => {
@@ -96,6 +100,8 @@ export function RoomCanvas() {
     <Canvas
       roomId={room.id}
       slug={room.name}
+      autoTitle={room.autoTitle}
+      onRename={rename}
       connection={connection}
       connectionStatus={status.status}
       connectionMessage={status.message}

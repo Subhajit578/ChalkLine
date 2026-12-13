@@ -393,6 +393,29 @@ test("a flowchart's arrows turn only at right angles, cross no step, and stop 6p
   }
 });
 
+test("Claude's login flowchart from the run: the Retry loop runs at least 30px from the No arrow beside it", () => {
+  const nodes = [
+    { id: "start", label: "Start", kind: "start" }, { id: "enter", label: "Enter username and password", kind: "input" },
+    { id: "check", label: "Password correct?", kind: "decision" }, { id: "dashboard", label: "Show dashboard", kind: "output" },
+    { id: "error", label: "Show error message", kind: "output" }, { id: "end", label: "End", kind: "end" },
+  ];
+  const edges = [
+    { from: "start", to: "enter" }, { from: "enter", to: "check" }, { from: "check", to: "dashboard", label: "Yes" },
+    { from: "check", to: "error", label: "No" }, { from: "error", to: "enter", label: "Retry" }, { from: "dashboard", to: "end" },
+  ];
+  type P = { x: number; y: number };
+  const arrows = toShapes([flowchart(nodes, edges)]).shapes.filter((s) => s.type === "arrow").map((s) => s.data.points as P[]);
+  const upright = (points: P[]) => points.slice(1).map((q, k) => [points[k]!, q] as const).filter(([p, q]) => p.x === q.x);
+  let closest = Infinity;
+  for (const [p, q] of upright(arrows[3]!)) {
+    for (const [u, v] of upright(arrows[4]!)) {
+      const along = Math.min(Math.max(p.y, q.y), Math.max(u.y, v.y)) - Math.max(Math.min(p.y, q.y), Math.min(u.y, v.y));
+      if (along > 0) closest = Math.min(closest, Math.abs(p.x - u.x));
+    }
+  }
+  assert.ok(closest >= 30 && closest < Infinity, `the loop runs ${closest}px from No`);
+});
+
 test("a flowchart runs down unless asked to run right", () => {
   for (const direction of [undefined, "right"]) {
     const { shapes } = toShapes([flowchart([step("a"), step("b"), step("c")], [{ from: "a", to: "b" }, { from: "b", to: "c" }], { direction })]);
@@ -606,4 +629,216 @@ test("a sequence is drawn alone too", () => {
   const { shapes, dropped } = toShapes([sequence([who("a")]), tree("org", [{ id: "t", label: "Top" }]), rect("r", 0, 0)]);
   assert.equal(dropped, 2);
   assert.deepEqual(shapes.map((s) => s.type), ["rect", "line"]);
+});
+
+function notes(groups: object[]): ToolCall {
+  return { name: "sticky_notes", args: { groups } };
+}
+type Box = { x: number; y: number; width: number; height: number; color: string; fill?: string; label?: string };
+const framesOf = (shapes: NewShape[]) => shapes.filter((s) => s.type === "rect" && s.data.fill === "none").map((s) => s.data as Box);
+const notesOf = (shapes: NewShape[]) => shapes.filter((s) => s.type === "rect" && s.data.fill === "solid").map((s) => s.data as Box);
+
+test("sticky notes: each group a frame in its colour with its title along the top, its notes tinted in the same colour inside it", () => {
+  const { shapes, dropped } = toShapes([
+    notes([
+      { title: "Technical", color: "blue", notes: ["Vendor lock-in", "Data loss"] },
+      { title: "People", color: "green", notes: ["Key person leaves"] },
+    ]),
+  ]);
+  assert.equal(dropped, 0);
+  // a group's frame, then its title, then its notes, so the frame is underneath
+  assert.deepEqual(shapes.map((s) => s.data.fill ?? s.data.text), ["none", "Technical", "solid", "solid", "none", "People", "solid"]);
+  const [frames, tinted] = [framesOf(shapes), notesOf(shapes)];
+  assert.deepEqual(frames.map((f) => [f.color, f.label]), [["blue", undefined], ["green", undefined]]);
+  assert.deepEqual(tinted.map((n) => [n.label, n.color]), [["Vendor lock-in", "blue"], ["Data loss", "blue"], ["Key person leaves", "green"]]);
+  const titles = shapes.filter((s) => s.type === "text");
+  assert.ok(titles.every((t) => t.data.color === "ink" && t.data.fontSize === FONT_SIZE));
+  // inside: a title within its frame's top band, each note within its frame below it
+  const holds = (f: Box, b: { x: number; y: number; width: number; height: number }) =>
+    b.x >= f.x && b.y >= f.y && b.x + b.width <= f.x + f.width && b.y + b.height <= f.y + f.height;
+  titles.forEach((t, i) => {
+    const d = t.data as { x: number; y: number; text: string };
+    assert.ok(holds(frames[i]!, { x: d.x, y: d.y, width: d.text.length * FONT_SIZE * 0.55, height: FONT_SIZE * LINE_HEIGHT }), `title ${d.text}`);
+  });
+  assert.ok(tinted.slice(0, 2).every((n) => holds(frames[0]!, n)) && holds(frames[1]!, tinted[2]!));
+  assert.equal(new Set(tinted.map((n) => `${n.width}x${n.height}`)).size, 1, "every note is the same size");
+});
+
+test("a note's colour: palette names kept, colour words mapped, anything else the next colour no group has", () => {
+  const colours = (asked: (string | undefined)[]) =>
+    framesOf(toShapes([notes(asked.map((color, i) => ({ title: `G${i}`, ...(color !== undefined && { color }), notes: ["x"] })))]).shapes).map((f) => f.color);
+  assert.deepEqual(colours(["Purple", "light blue", "yellow", "GREY", "pink"]), ["purple", "blue", "amber", "ink", "red"]);
+  // amber is taken, so the rotation skips it; and a hex is never kept
+  assert.deepEqual(colours(["#ffcc00", "amber", undefined, "chartreuse"]), ["blue", "amber", "green", "purple"]);
+  // every rotation colour taken: round again
+  assert.deepEqual(colours(["amber", "blue", "green", "purple", "red", undefined, undefined]), ["amber", "blue", "green", "purple", "red", "amber", "blue"]);
+  assert.ok(toShapes([notes([{ notes: ["x"], color: "#123456" }])]).shapes.every((s) => !/#/.test(String(s.data.color))));
+});
+
+test("notes: a long one is cut at a word, every note is tall enough for the longest, empty ones and empty groups are counted", () => {
+  const long = "A note that goes on and on about everything that could possibly go wrong with the launch of this plan";
+  const { shapes, dropped } = toShapes([notes([{ notes: ["Short", long, "   ", ""] }, { title: "Nothing", notes: [] }, { title: "  ", notes: ["Untitled"] }])]);
+  assert.equal(dropped, 3);
+  const tinted = notesOf(shapes);
+  assert.deepEqual(tinted.map((n) => n.label), ["Short", "A note that goes on and on about everything that could possibly go wrong with…", "Untitled"]);
+  assert.ok(Array.from(tinted[1]!.label!).length <= 80);
+  // the longest's lines at the width the browser wraps it to, with room to spare
+  const lines = Math.ceil((tinted[1]!.label!.length * FONT_SIZE * 0.55) / (tinted[1]!.width - 2 * PAD));
+  assert.ok(tinted.every((n) => n.height >= lines * FONT_SIZE * LINE_HEIGHT + 2 * PAD && n.height === tinted[0]!.height));
+  // a blank title is no title
+  assert.equal(shapes.filter((s) => s.type === "text").length, 0);
+});
+
+test("notes past the cap: whole notes in order, each group's frame and title before its first, and a full brainstorm's ticket fits", () => {
+  const groups = Array.from({ length: 4 }, (_, g) => ({ title: `Theme ${g}`, notes: Array.from({ length: 30 }, (_, i) => `Idea ${g}.${i}`) }));
+  const { shapes, dropped } = toShapes([notes(groups)]);
+  assert.equal(shapes.length, MAX_DRAWN_SHAPES);
+  // three groups: 2 + 30 each is 96; the fourth has room for its frame, title and two notes
+  assert.deepEqual([framesOf(shapes).length, notesOf(shapes).length, dropped], [4, 92, 28]);
+  assert.deepEqual(notesOf(shapes).slice(-2).map((n) => n.label), ["Idea 3.0", "Idea 3.1"]);
+  const owner = "00000000-0000-4000-8000-000000000001";
+  const { ids, ticket } = mintGeneration({ owner, roomId: "999999999", shapes });
+  assert.ok(ClientMessageSchema.safeParse({ type: "shape", roomId: "999999999", id: ids[0], shape: shapes[0], ticket }).success, `a ${ticket.length}-character ticket`);
+});
+
+test("sticky notes are drawn alone, and the first diagram wins, named so the panel can say notes", () => {
+  const { shapes, dropped, diagram } = toShapes([notes([{ notes: ["One"] }]), rect("r", 0, 0), tree("org", [{ id: "t", label: "Top" }])]);
+  assert.equal(dropped, 2);
+  assert.equal(diagram, "sticky_notes");
+  assert.deepEqual(shapes.map((s) => s.data.fill), ["none", "solid"]);
+  assert.equal(allConnected([{ name: "sticky_notes", args: {} }]), true);
+  // free drawing names no diagram
+  assert.equal(toShapes([rect("r", 0, 0)]).diagram, undefined);
+});
+
+function wireframe(screens: object[], links?: object[], device?: string): ToolCall {
+  return { name: "wireframe", args: { screens, ...(links && { links }), ...(device && { device }) } };
+}
+type Text = { x: number; y: number; text: string; fontSize: number; color: string; fontFamily: string };
+const textsOf = (shapes: NewShape[]) => shapes.filter((s) => s.type === "text").map((s) => s.data as Text);
+const LOGIN = {
+  id: "login",
+  title: "Log in",
+  header: "Acme",
+  body: [
+    { type: "heading", text: "Welcome back" },
+    { type: "input", text: "Email" },
+    { type: "password" },
+    { type: "button", text: "Sign in", primary: true },
+    { type: "link", text: "Forgot password?" },
+  ],
+};
+
+test("a wireframe screen: an outline frame first, its name along the top, then each part as its shapes", () => {
+  const { shapes, dropped } = toShapes([wireframe([LOGIN])]);
+  assert.equal(dropped, 0);
+  const [frame, ...rest] = shapes;
+  assert.deepEqual([frame!.type, frame!.data.fill, frame!.data.width, frame!.data.label], ["rect", "none", 360, undefined]);
+  assert.deepEqual(
+    rest.map((s) => [s.type, s.data.label ?? s.data.text, s.data.fill, s.data.color]),
+    [
+      ["text", "Log in", undefined, "ink"],
+      ["rect", "Acme", "none", "ink"],
+      ["text", "Welcome back", undefined, "ink"],
+      ["rect", "Email", "none", "ink"],
+      ["rect", "Password", "none", "ink"],
+      ["rect", "Sign in", "solid", "blue"],
+      ["text", "Forgot password?", undefined, "blue"],
+    ]
+  );
+  // a phone's heading is 24px, its other words 16px, a screen's name 20px; all in the web app's font
+  assert.deepEqual(textsOf(shapes).map((t) => t.fontSize), [FONT_SIZE, 24, 16]);
+  assert.ok(textsOf(shapes).every((t) => t.fontFamily === FONT));
+});
+
+test("a part's type is read loosely: synonyms and names ending in a kind map, anything else is a box with its words", () => {
+  const body = [
+    { type: "Text Field", text: "Name" },
+    { type: "submitButton", text: "Save" },
+    { type: "photo" },
+    { type: "calendar" },
+    { type: "toggle", text: "Dark mode" },
+    { type: "heading" },
+  ];
+  const { shapes, dropped } = toShapes([wireframe([{ title: "Form", body }])]);
+  // a heading with no words draws nothing
+  assert.equal(dropped, 1);
+  const labels = shapes.filter((s) => s.type === "rect").map((s) => [s.data.label ?? null, s.data.fill ?? "hatched"]);
+  assert.deepEqual(labels, [[null, "none"], ["Name", "none"], ["Save", "none"], ["Photo", "hatched"], ["Calendar", "none"]]);
+  // a checkbox is one text, so there's no box without words
+  assert.ok(textsOf(shapes).some((t) => t.text === "☐ Dark mode"));
+});
+
+test("a wireframe's limits drop the rest and count it: screens, parts, list rows, tabs, a row's parts, a card's lines", () => {
+  const many = (n: number, word: string) => Array.from({ length: n }, (_, i) => `${word} ${i}`);
+  const screen = {
+    title: "Busy",
+    body: [
+      { type: "list", items: many(10, "Row") },
+      { type: "tabs", items: many(7, "T") },
+      { type: "row", parts: many(6, "B").map((text) => ({ type: "button", text })) },
+      { type: "card", text: "Card", items: many(5, "Line") },
+      ...many(30, "Para").map((text) => ({ type: "text", text })),
+    ],
+  };
+  const { shapes, dropped } = toShapes([wireframe([screen, ...many(5, "S").map((title) => ({ title }))])]);
+  // 2 rows, 2 tabs, 2 buttons, 2 lines, 14 paragraphs past 20 parts, 2 screens past 4
+  assert.equal(dropped, 2 + 2 + 2 + 2 + 14 + 2);
+  assert.equal(shapes.filter((s) => s.type === "rect" && s.data.width === 360).length, 4);
+  // a list is an outline holding its rows: a line under each would read as an arrow
+  assert.equal(textsOf(shapes).filter((t) => /^Row \d$/.test(t.text)).length, 8);
+  assert.ok(!shapes.some((s) => s.type === "line"));
+});
+
+test("wireframe links: by id or title, an arrow between frames with its words above; unknown, self and repeated links are counted", () => {
+  const home = { id: "home", title: "Home", body: [{ type: "text", text: "Hi" }] };
+  const links = [
+    { from: "login", to: "home", label: "Sign in" },
+    { from: "Home", to: "Log in", label: "Sign out" },
+    { from: "login", to: "nowhere" },
+    { from: "home", to: "home" },
+    { from: "login", to: "home" },
+  ];
+  const { shapes, dropped } = toShapes([wireframe([LOGIN, home], links)]);
+  assert.equal(dropped, 3);
+  const arrows = shapes.filter((s) => s.type === "arrow").map((s) => s.data.points as { x: number; y: number }[]);
+  assert.equal(arrows.length, 2);
+  // left to right across the gap, then back below it
+  assert.ok(arrows[0]![0]!.x === 366 && arrows[0]![1]!.x > arrows[0]![0]!.x && arrows[1]![1]!.x === 366 && arrows[1]![0]!.y > arrows[0]![0]!.y);
+  const words = textsOf(shapes).filter((t) => t.text === "Sign in" || t.text === "Sign out");
+  assert.equal(words.length, 2);
+  assert.ok(words.every((w) => w.x > 360 && w.y < arrows[0]![0]!.y + 70));
+});
+
+test("a desktop wireframe: 960 wide, its sections in a sidebar, a button as wide as its words", () => {
+  const { shapes } = toShapes([wireframe([{ title: "Dashboard", nav: ["Overview", "Reports"], body: [{ type: "button", text: "Export" }] }], undefined, "web app")]);
+  assert.equal(shapes[0]!.data.width, 960);
+  const button = shapes.find((s) => s.data.label === "Export")!.data as Box;
+  assert.ok(button.width < 200 && button.x > 208);
+  assert.deepEqual(textsOf(shapes).filter((t) => t.text === "Overview" || t.text === "Reports").map((t) => t.color), ["blue", "ink"]);
+});
+
+test("a wireframe past the cap keeps whole screens with their links; a first screen too big loses its last parts; its ticket fits", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => `Row ${i}`);
+  const heavy = (id: string) => ({ id, title: id, body: Array.from({ length: 6 }, () => ({ type: "list", items: rows(8) })) });
+  // each screen is a frame, a name and 6 lists, each an outline and 8 rows: 56 shapes, so one fits
+  const { shapes, dropped } = toShapes([wireframe([heavy("a"), heavy("b")], [{ from: "a", to: "b" }])]);
+  assert.equal(shapes.length, 56);
+  assert.equal(dropped, 2);
+  const huge = { title: "Huge", body: Array.from({ length: 20 }, () => ({ type: "list", items: rows(8) })) };
+  const big = toShapes([wireframe([huge])]);
+  assert.ok(big.shapes.length <= MAX_DRAWN_SHAPES && big.shapes.length > 80, `${big.shapes.length}`);
+  assert.equal(big.dropped, 10);
+  const owner = "00000000-0000-4000-8000-000000000001";
+  const { ids, ticket } = mintGeneration({ owner, roomId: "999999999", shapes: big.shapes });
+  assert.ok(ClientMessageSchema.safeParse({ type: "shape", roomId: "999999999", id: ids[0], shape: big.shapes[0], ticket }).success);
+});
+
+test("a wireframe is drawn alone, ends Draw's rounds, and is in whole pixels", () => {
+  const { shapes, dropped } = toShapes([wireframe([LOGIN]), notes([{ notes: ["x"] }])]);
+  assert.equal(dropped, 1);
+  assert.equal(shapes[0]!.data.width, 360);
+  assert.equal(allConnected([{ name: "wireframe", args: {} }]), true);
+  const numbers = JSON.stringify(shapes).match(/-?\d+(\.\d+)?/g)!.map(Number);
+  assert.ok(numbers.every(Number.isInteger));
 });

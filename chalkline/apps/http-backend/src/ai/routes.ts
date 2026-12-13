@@ -2,22 +2,28 @@ import { Router, type RequestHandler, type Response } from "express";
 import type { z } from "zod";
 import { prismaClient } from "@repo/db-package/client";
 import { mintGeneration } from "@repo/backend-common/generation";
-import { AiDrawSchema, AiTidySchema } from "@repo/common/types";
+import { AiAnnotateSchema, AiBrainstormSchema, AiDrawSchema, AiTidySchema, AiTitleSchema, AiWordsSchema, type BoardDigest } from "@repo/common/types";
 import { isLoggedIn } from "../middleware";
-import { markKeyUsed, resolveModel } from "./keys";
+import { canSee, markKeyUsed, resolveModel } from "./keys";
 import { createLLM, validateToolCalls } from "./llm";
 import { ProviderError } from "./providers";
-import { allConnected, DRAW_TOOLS, toShapes } from "./drawTools";
+import { allConnected, annotateShapes, DRAW_TOOLS, NOTE_TOOLS, toShapes, type NewShape } from "./drawTools";
+import { ANNOTATE_TOOLS, annotatePrompt, MAX_PARTS, MAX_UNNAMED_PARTS, toParts } from "./annotateTool";
+import { readDimensions, sniffImageType } from "../imageSize";
 import { TIDY_TOOLS } from "./tidyTools";
-import { DRAW_SYSTEM, TIDY_SYSTEM, tidyPrompt } from "./prompts";
-import type { GenerateRequest } from "./types";
+import { ANNOTATE_SYSTEM, BRAINSTORM_SYSTEM, DRAW_SYSTEM, SPELLING_SYSTEM, TIDY_SYSTEM, TITLE_SYSTEM, TRANSLATE_SYSTEM, brainstormPrompt, tidyPrompt } from "./prompts";
+import { filterChanges, runBatches, WORD_TOOLS, WORDS_DEADLINE_MS, wordsPrompt } from "./wordTools";
+import { cleanTitle, nextFree, TITLE_TOOLS, TITLE_TRIES } from "./titleTool";
+import { boardText, withoutRefs } from "./boardText";
+import { boardDescriptions } from "./describe";
+import type { Generation, GenerateRequest, Tool } from "./types";
 
 const MOCK_PAUSE_MS = 1500;
 const MODEL_SAID_MAX = 300;
 
-const firstIssue = (error: z.ZodError) => error.issues[0]?.message ?? "Check what you sent and try again";
+export const firstIssue = (error: z.ZodError) => error.issues[0]?.message ?? "Check what you sent and try again";
 
-async function isOnBoard(userId: string, roomId: string) {
+export async function isOnBoard(userId: string, roomId: string) {
   const room = await prismaClient.room.findUnique({
     where: { id: Number(roomId) },
     select: { adminId: true, members: { where: { userId }, select: { id: true } } },
@@ -25,13 +31,21 @@ async function isOnBoard(userId: string, roomId: string) {
   return room !== null && (room.adminId === userId || room.members.length > 0);
 }
 
-/** One request on the user's default key and model. */
-async function ask(userId: string, request: GenerateRequest) {
-  const target = await resolveModel(userId);
+/** One request on the user's default key and model, or on `target` when the request had to know it first. */
+export async function ask(userId: string, request: GenerateRequest, target?: Awaited<ReturnType<typeof resolveModel>>) {
+  target ??= await resolveModel(userId);
   // the mock answers at once; a pause lets the "asking ChalkLine AI" badge show in development
   if (target.provider === "mock") await new Promise((resolve) => setTimeout(resolve, MOCK_PAUSE_MS));
   request.signal?.throwIfAborted();
   const answer = await createLLM(target).generate(request);
+  await markKeyUsed(target.keyId);
+  return answer;
+}
+
+/** ask(), with the answer handed to onText as it is written. No pause for the mock: it streams slowly enough. */
+export async function askStream(userId: string, request: GenerateRequest, onText: (text: string) => void) {
+  const target = await resolveModel(userId);
+  const answer = await createLLM(target).stream(request, onText);
   await markKeyUsed(target.keyId);
   return answer;
 }
@@ -61,6 +75,25 @@ export async function run(res: Response, failure: string, work: (signal: AbortSi
   }
 }
 
+/** A drawing's answer: its shapes with their ids and the ticket that credits them to the AI, or a 422 with the model's own words. */
+function sendDrawing(res: Response, owner: string, roomId: string, answer: Generation, tools: Tool[], fallback: string, board?: BoardDigest) {
+  const { valid, rejected } = validateToolCalls(tools, answer.toolCalls);
+  // words written from a board name its boxes by their words, whatever the model wrote
+  const { shapes, dropped, diagram } = toShapes(board ? valid.map((call) => ({ ...call, args: withoutRefs(board, call.args) })) : valid);
+  if (shapes.length === 0) return res.status(422).send({ message: nothingDone(answer.text, fallback) });
+  return sendShapes(res, owner, roomId, shapes, { rejected: rejected + dropped, ...(diagram && { diagram }), usage: answer.usage });
+}
+
+/** Shapes made for someone, with the generation id and ticket that let them land as ChalkLine AI's. */
+export function sendShapes(res: Response, owner: string, roomId: string, shapes: NewShape[], extra: object) {
+  const { generationId, ids, ticket } = mintGeneration({ owner, roomId, shapes });
+  return res.send({ generationId, ticket, shapes: shapes.map((shape, i) => ({ id: ids[i]!, ...shape })), rejected: 0, ...extra });
+}
+
+/** The size Claude reads an image at without resizing it: its long edge, and its 28-pixel tiles. */
+const VISION_EDGE = 1568;
+const VISION_TILES = 1568;
+
 export function aiRoutes(limiter: RequestHandler): Router {
   const router = Router();
 
@@ -71,20 +104,58 @@ export function aiRoutes(limiter: RequestHandler): Router {
     const userId = req.userId!;
     await run(res, "draw that", async (signal) => {
       if (!(await isOnBoard(userId, roomId))) return res.status(404).send({ message: "Invalid Room Id" });
-      const answer = await ask(userId, { system: DRAW_SYSTEM, prompt, tools: DRAW_TOOLS, maxTokens: 4096, signal, finished: allConnected });
-      const { valid, rejected } = validateToolCalls(DRAW_TOOLS, answer.toolCalls);
-      const { shapes, dropped } = toShapes(valid);
-      if (shapes.length === 0) {
-        return res.status(422).send({ message: nothingDone(answer.text, "The model didn't draw anything - try a different model in AI keys") });
-      }
-      const { generationId, ids, ticket } = mintGeneration({ owner: userId, roomId, shapes });
-      return res.send({
-        generationId,
-        ticket,
-        shapes: shapes.map((shape, i) => ({ id: ids[i]!, ...shape })),
-        rejected: rejected + dropped,
-        usage: answer.usage,
-      });
+      // the prompt's 30 shapes and 30 arrows are about 8,300 tokens on Claude (175 an add_rect, 100 a connect); a cap costs only what's used
+      const answer = await ask(userId, { system: DRAW_SYSTEM, prompt, tools: DRAW_TOOLS, maxTokens: 12_000, signal, finished: allConnected });
+      return sendDrawing(res, userId, roomId, answer, DRAW_TOOLS, "The model didn't draw anything - try a different model in AI keys");
+    });
+  });
+
+  // the one Draw-tab request that reads the board; its model can only put up notes
+  router.post("/ai/brainstorm", isLoggedIn, limiter, async (req, res) => {
+    const parsed = AiBrainstormSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
+    const { roomId, prompt, board } = parsed.data;
+    const userId = req.userId!;
+    await run(res, "brainstorm that", async (signal) => {
+      if (!(await isOnBoard(userId, roomId))) return res.status(404).send({ message: "Invalid Room Id" });
+      const pictures = await boardDescriptions(board, userId);
+      const request = { system: BRAINSTORM_SYSTEM, prompt: brainstormPrompt(boardText(board, pictures), prompt), tools: NOTE_TOOLS, maxTokens: 4096, signal, finished: () => true };
+      const answer = await ask(userId, request);
+      return sendDrawing(res, userId, roomId, answer, NOTE_TOOLS, "The model didn't write any notes - try a different model in AI keys", board);
+    });
+  });
+
+  // labels for an image's parts, beside it; the browser sends a copy small enough that boxes come back in its pixels
+  router.post("/ai/annotate", isLoggedIn, limiter, async (req, res) => {
+    const parsed = AiAnnotateSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
+    const { roomId, prompt, image, box } = parsed.data;
+    const userId = req.userId!;
+    const bytes = Buffer.from(image, "base64");
+    const mediaType = sniffImageType(bytes);
+    const size = readDimensions(bytes);
+    if (!mediaType || !size) return res.status(400).send({ message: "That isn't an image ChalkLine can read" });
+    if (Math.max(size.width, size.height) > VISION_EDGE || Math.ceil(size.width / 28) * Math.ceil(size.height / 28) > VISION_TILES) {
+      return res.status(400).send({ message: "That copy of the image is too large to annotate" });
+    }
+    await run(res, "annotate that image", async (signal) => {
+      if (!(await isOnBoard(userId, roomId))) return res.status(404).send({ message: "Invalid Room Id" });
+      const target = await resolveModel(userId);
+      if (!canSee(target.provider, target.model)) throw new ProviderError("That model can't see images - choose another in AI keys", 400);
+      const request = {
+        system: ANNOTATE_SYSTEM,
+        prompt: annotatePrompt(target.provider, size, prompt),
+        images: [{ mediaType, base64: image, detail: "high" as const }],
+        tools: ANNOTATE_TOOLS,
+        maxTokens: 1500,
+        signal,
+        finished: () => true,
+      };
+      const answer = await ask(userId, request, target);
+      const parts = toParts(validateToolCalls(ANNOTATE_TOOLS, answer.toolCalls).valid, target.provider, size, prompt ? MAX_PARTS : MAX_UNNAMED_PARTS);
+      const shapes = annotateShapes(box, parts);
+      if (!shapes.length) return res.status(422).send({ message: nothingDone(answer.text, "The model didn't label anything - try a different model in AI keys") });
+      return sendShapes(res, userId, roomId, shapes, { diagram: "annotations", anchored: true, usage: answer.usage });
     });
   });
 
@@ -102,6 +173,60 @@ export function aiRoutes(limiter: RequestHandler): Router {
         return res.status(422).send({ message: nothingDone(answer.text, "The model didn't suggest a change - try other words, or another model in AI keys") });
       }
       return res.send({ ops: valid, rejected, usage: answer.usage });
+    });
+  });
+
+  router.post("/ai/words", isLoggedIn, limiter, async (req, res) => {
+    const parsed = AiWordsSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
+    const { roomId, mode, language, items } = parsed.data;
+    const userId = req.userId!;
+    await run(res, mode === "spelling" ? "check the spelling" : "translate that", async (signal) => {
+      if (!(await isOnBoard(userId, roomId))) return res.status(404).send({ message: "Invalid Room Id" });
+      const system = mode === "spelling" ? SPELLING_SYSTEM : TRANSLATE_SYSTEM;
+      const result = await runBatches(
+        items,
+        async (batch) => {
+          const answer = await ask(userId, { system, prompt: wordsPrompt(batch, language), tools: WORD_TOOLS, maxTokens: 8192, signal });
+          return { changes: filterChanges(batch, validateToolCalls(WORD_TOOLS, answer.toolCalls).valid), usage: answer.usage };
+        },
+        Date.now() + WORDS_DEADLINE_MS,
+        () => signal.aborted
+      );
+      // nothing to change is an answer too, not a failure
+      return res.send(result);
+    });
+  });
+
+  router.post("/ai/title", isLoggedIn, limiter, async (req, res) => {
+    const parsed = AiTitleSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
+    const { roomId, board } = parsed.data;
+    const userId = req.userId!;
+    const id = Number(roomId);
+    await run(res, "name this board", async (signal) => {
+      const room = await prismaClient.room.findUnique({ where: { id }, select: { adminId: true, slug: true, autoTitle: true } });
+      if (!room) return res.status(404).send({ message: "Invalid Room Id" });
+      if (room.adminId !== userId) return res.status(403).send({ message: "Only the board's owner can have it named" });
+      if (!room.autoTitle) return res.status(409).send({ message: "This board already has a name" });
+      const pictures = await boardDescriptions(board, userId);
+      const request = { system: TITLE_SYSTEM, prompt: `${boardText(board, pictures)}\n\nName this board.`, tools: TITLE_TOOLS, maxTokens: 200, signal, finished: () => true };
+      const answer = await ask(userId, request);
+      const call = validateToolCalls(TITLE_TOOLS, answer.toolCalls).valid[0];
+      const title = cleanTitle(withoutRefs(board, (call?.args as { title: string } | undefined)?.title ?? ""));
+      if (!title) return res.status(422).send({ message: nothingDone(answer.text, "The model didn't suggest a name") });
+      for (let attempt = 1; ; attempt++) {
+        const slug = nextFree(title, attempt);
+        try {
+          // only while auto-title may still act: a rename since, in this tab or another, wins
+          const { count } = await prismaClient.room.updateMany({ where: { id, adminId: userId, autoTitle: true }, data: { slug, autoTitle: false } });
+          if (count === 0) return res.status(409).send({ message: "This board already has a name" });
+          return res.send({ slug, previous: room.slug });
+        } catch (err: any) {
+          if (err?.code !== "P2002") throw err;
+          if (attempt === TITLE_TRIES) return res.status(409).send({ message: "A canvas with that name already exists" });
+        }
+      }
     });
   });
 

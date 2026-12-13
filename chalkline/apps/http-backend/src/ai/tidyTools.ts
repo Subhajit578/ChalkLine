@@ -10,7 +10,7 @@ export const TIDY_TOOLS: Tool[] = [
   },
   {
     name: "distribute",
-    description: "Space the selected shapes evenly along an axis. The two outermost stay where they are.",
+    description: "Space the selected shapes evenly along an axis, never overlapping. The two outermost stay where they are, unless the shapes need more room.",
     schema: z.object({ axis: z.enum(["horizontal", "vertical"]) }),
   },
   {

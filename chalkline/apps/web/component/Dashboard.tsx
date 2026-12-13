@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import axios from "axios";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -12,6 +12,8 @@ import { Avatar } from "./Avatar";
 import { AvatarPicker } from "./AvatarPicker";
 import { AiKeysDialog } from "./AiKeysDialog";
 import { BoardThumb } from "./BoardThumb";
+import { BoardSearch } from "./BoardSearch";
+import { MAX_SEARCH, searchBoards, type SearchAnswer } from "@/lib/search";
 import { makeNotice, ToastStack, type Notice } from "./Toast";
 import { useTheme } from "./ThemeProvider";
 import {
@@ -105,6 +107,9 @@ export function Dashboard() {
 
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  // typing filters names; Enter searches inside boards. No answer yet while that runs
+  const [search, setSearch] = useState<{ q: string; answer?: SearchAnswer } | null>(null);
+  const searching = useRef<AbortController | null>(null);
 
   /**
    * Transient messages, used mainly to announce a rollback — an optimistic
@@ -301,6 +306,31 @@ export function Dashboard() {
     }
   }
 
+  /** The box's words changed, or were cleared: what was found belonged to other words. */
+  function editQuery(text: string) {
+    searching.current?.abort();
+    setSearch(null);
+    setQuery(text);
+  }
+
+  async function handleSearch(e: React.FormEvent) {
+    e.preventDefault();
+    const q = query.trim();
+    if (q.length < 2) return;
+    searching.current?.abort();
+    const mine = (searching.current = new AbortController());
+    setSearch({ q });
+    try {
+      const answer = await searchBoards(q, mine.signal);
+      if (!mine.signal.aborted) setSearch({ q, answer });
+    } catch (err) {
+      if (mine.signal.aborted) return;
+      setSearch(null);
+      notify(errorMessage(err, "Could not search your boards"));
+    }
+  }
+  useEffect(() => () => searching.current?.abort(), []);
+
   function handleLogout() {
     clearToken();
     router.push("/signin");
@@ -336,6 +366,7 @@ export function Dashboard() {
   }, [rooms, joinedRooms, filter, query]);
 
   const hasBoards = rooms.length > 0 || joinedRooms.length > 0;
+  const searchHint = query.trim().length >= 2 && !search;
   const noun = (n: number) => (n === 1 ? "whiteboard" : "whiteboards");
 
   return (
@@ -433,21 +464,26 @@ export function Dashboard() {
             )}
           </div>
           <div className="pu-toolbar">
-          <div className="pu-search">
-            <Search aria-hidden="true" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search your whiteboards"
-              aria-label="Search your whiteboards"
-            />
-            {query && (
-              <button type="button" className="pu-search-clear" aria-label="Clear search" onClick={() => setQuery("")}>
-                <X aria-hidden="true" />
-              </button>
-            )}
-          </div>
+          <form role="search" className="pu-search-wrap" onSubmit={handleSearch}>
+            <div className="pu-search">
+              <Search aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => editQuery(e.target.value)}
+                maxLength={MAX_SEARCH}
+                placeholder="Search your whiteboards"
+                aria-label="Search your whiteboards"
+                aria-describedby={searchHint ? "search-hint" : undefined}
+              />
+              {query && (
+                <button type="button" className="pu-search-clear" aria-label="Clear search" onClick={() => editQuery("")}>
+                  <X aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {searchHint && <p id="search-hint" className="pu-search-hint">Press Enter to search inside your boards</p>}
+          </form>
 
           <div className="pu-toolbar-actions">
             <form onSubmit={handleJoin} className="pu-join-wrap">
@@ -476,6 +512,12 @@ export function Dashboard() {
         </header>
 
         <main className="pu-main">
+          {search && (
+            <>
+              <BoardSearch q={search.q} answer={search.answer} filter={filter} onAddKey={() => setManagingKeys(true)} />
+              <h2 className="pu-found-names">Whiteboards named “{search.q}”</h2>
+            </>
+          )}
 
           {isLoading ? (
             <ul className="pu-grid" aria-label="Loading whiteboards" aria-busy="true">
@@ -498,6 +540,9 @@ export function Dashboard() {
                 New whiteboard
               </button>
             </div>
+          ) : items.length === 0 && search ? (
+            // one quiet line: a "Nothing matches" block would sit beside real results
+            <p className="pu-found-none">No whiteboard has that in its name.</p>
           ) : items.length === 0 ? (
             <div className="pu-notice">
               <h3>Nothing matches</h3>

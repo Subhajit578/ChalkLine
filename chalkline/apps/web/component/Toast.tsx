@@ -18,7 +18,11 @@ export type Notice = {
   tone: Tone;
   /** Stays until dismissed. For conditions (e.g. "connection lost") that fading would imply are over. */
   sticky?: boolean;
+  /** A button beside the message, such as Undo; pressing it also dismisses the notice. */
+  action?: NoticeAction;
 };
+
+export type NoticeAction = { label: string; run: () => void };
 
 /** how long each tone stays before dismissing itself, in ms */
 const LIFETIME: Record<Tone, number> = {
@@ -26,8 +30,10 @@ const LIFETIME: Record<Tone, number> = {
   info: 4000,
   success: 3000,
 };
+/** Long enough to reach the action's button. */
+const ACTION_LIFETIME = 10000;
 
-export function makeNotice(message: string, tone: Tone = "error", sticky = false): Notice {
+export function makeNotice(message: string, tone: Tone = "error", sticky = false, action?: NoticeAction): Notice {
   return {
     id:
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -36,6 +42,7 @@ export function makeNotice(message: string, tone: Tone = "error", sticky = false
     message,
     tone,
     sticky,
+    ...(action ? { action } : {}),
   };
 }
 
@@ -99,9 +106,9 @@ function Toast({
 
   useEffect(() => {
     if (notice.sticky) return;
-    const timer = setTimeout(() => onDismiss(notice.id), LIFETIME[notice.tone]);
+    const timer = setTimeout(() => onDismiss(notice.id), notice.action ? ACTION_LIFETIME : LIFETIME[notice.tone]);
     return () => clearTimeout(timer);
-  }, [notice.id, notice.tone, notice.sticky, onDismiss]);
+  }, [notice.id, notice.tone, notice.sticky, notice.action, onDismiss]);
 
   return (
     <div
@@ -127,6 +134,18 @@ function Toast({
     >
       <Icon size={18} style={{ color: accent, flex: "none" }} />
       <span style={{ flex: 1 }}>{notice.message}</span>
+      {notice.action && (
+        <button
+          type="button"
+          onClick={() => {
+            notice.action!.run();
+            onDismiss(notice.id);
+          }}
+          style={{ border: "none", background: "transparent", color: accent, font: "inherit", fontWeight: 600, cursor: "pointer", padding: "0 2px" }}
+        >
+          {notice.action.label}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => onDismiss(notice.id)}

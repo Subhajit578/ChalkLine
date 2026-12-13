@@ -3,16 +3,19 @@ import { Router, type RequestHandler, type Response } from "express";
 import { prismaClient } from "@repo/db-package/client";
 import { MAX_AI_KEYS, SaveAiKeySchema, UpdateAiKeySchema } from "@repo/common/types";
 import { isLoggedIn } from "../middleware";
-import { decryptKey, encryptKey } from "./vault";
-import { isProvider, listModels, PROVIDER_NAMES, ProviderError, type Provider } from "./providers";
+import { decryptKey, encryptKey, type Sealed } from "./vault";
+import { EMBED_MODELS, isProvider, listModels, PROVIDER_NAMES, ProviderError, splitModels, type Provider } from "./providers";
 import capabilities from "./capabilities.json";
 
-type Capability = { tools?: boolean };
+type Capability = { tools?: boolean; vision?: boolean };
 const CAPABILITIES = capabilities as Record<string, Capability>;
 
 /** Models the capability check found cannot call tools, so cannot draw. */
 const cannotDraw = (provider: string, models: string[]) =>
   models.filter((m) => CAPABILITIES[`${provider}:${m}`]?.tools === false);
+
+/** Whether a model can be shown an image: unless the capability check found it can't. */
+export const canSee = (provider: string, model: string) => CAPABILITIES[`${provider}:${model}`]?.vision !== false;
 
 const MASKED = {
   id: true,
@@ -21,6 +24,7 @@ const MASKED = {
   baseUrl: true,
   last4: true,
   defaultModel: true,
+  imageModel: true,
   isDefault: true,
   createdAt: true,
   lastUsedAt: true,
@@ -40,12 +44,21 @@ function fail(res: Response, err: unknown, what: string) {
   return res.status(500).send({ message: `Could not ${what}` });
 }
 
+/** A stored key in plain text, or a refusal its owner can act on: one sealed under another AI_KEYS_SECRET never opens again. */
+export function unseal(row: Sealed & { id: string; label: string }, userId: string) {
+  try {
+    return decryptKey(row, { userId, keyId: row.id });
+  } catch (err) {
+    console.warn("[ai-keys] a stored key could not be decrypted:", err instanceof Error ? err.message : "unknown error");
+    throw new ProviderError(`“${row.label}” can't be read any more - delete it in AI keys and add it again`, 400);
+  }
+}
+
 /** A user's key in plain text, for one provider call. Null if it isn't theirs. */
 export async function openKey(userId: string, keyId: string) {
   const row = await prismaClient.aiKey.findFirst({ where: { id: keyId, userId } });
   if (!row) return null;
-  const apiKey = decryptKey(row, { userId, keyId: row.id });
-  return { row, apiKey };
+  return { row, apiKey: unseal(row, userId) };
 }
 
 /** Which key and model a request runs on: the one asked for, else the user's default key and its model. */
@@ -60,9 +73,40 @@ export async function resolveModel(userId: string, keyId?: string, model?: strin
     keyId: row.id,
     provider: row.provider as Provider,
     model: chosen,
-    apiKey: decryptKey(row, { userId, keyId: row.id }),
+    apiKey: unseal(row, userId),
     baseUrl: row.baseUrl,
   };
+}
+
+/** Which key and model make images: the default key if it has an images model, else the first that does. */
+export async function resolveImageModel(userId: string) {
+  const row = await prismaClient.aiKey.findFirst({
+    where: { userId, imageModel: { not: null } },
+    orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+  });
+  if (!row) throw new ProviderError("To make images, add an OpenAI or Gemini key and choose its Images model in AI keys", 400);
+  return {
+    keyId: row.id,
+    provider: row.provider as Provider,
+    model: row.imageModel!,
+    apiKey: unseal(row, userId),
+    baseUrl: row.baseUrl,
+  };
+}
+
+/**
+ * Which key embeds for search by meaning: the default key if its provider
+ * can, else the first that can; null when none can, which is the usual
+ * case and no error. The model is ChalkLine's choice, not the key's.
+ */
+export async function resolveEmbedKey(userId: string) {
+  const row = await prismaClient.aiKey.findFirst({
+    where: { userId, provider: { in: Object.keys(EMBED_MODELS) } },
+    orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+  });
+  const model = row && EMBED_MODELS[row.provider as Provider];
+  if (!row || !model) return null;
+  return { keyId: row.id, provider: row.provider as Provider, model, apiKey: unseal(row, userId), baseUrl: row.baseUrl };
 }
 
 export async function markKeyUsed(keyId: string) {
@@ -98,14 +142,14 @@ export function aiKeyRoutes(saveLimiter: RequestHandler): Router {
       if (count >= MAX_AI_KEYS) {
         return res.status(400).send({ message: `You can keep up to ${MAX_AI_KEYS} keys - delete one first` });
       }
-      const models = await listModels(provider, apiKey, baseUrl);
+      const { models, imageModels } = splitModels(provider, await listModels(provider, apiKey, baseUrl));
       const id = randomUUID();
       const sealed = encryptKey(apiKey, { userId, keyId: id });
       const key = await prismaClient.aiKey.create({
         data: { id, userId, provider, label, baseUrl, ...sealed, last4: apiKey.slice(-4), isDefault: count === 0 },
         select: MASKED,
       });
-      return res.status(201).send({ key: present(key), models, cannotDraw: cannotDraw(provider, models) });
+      return res.status(201).send({ key: present(key), models, imageModels, cannotDraw: cannotDraw(provider, models) });
     } catch (err) {
       return fail(res, err, "save that key");
     }
@@ -155,9 +199,10 @@ export function aiKeyRoutes(saveLimiter: RequestHandler): Router {
     try {
       const opened = await openKey(req.userId!, String(req.params.id));
       if (!opened) return res.status(404).send({ message: "No such key" });
-      const models = await listModels(opened.row.provider as Provider, opened.apiKey, opened.row.baseUrl);
+      const provider = opened.row.provider as Provider;
+      const { models, imageModels } = splitModels(provider, await listModels(provider, opened.apiKey, opened.row.baseUrl));
       await markKeyUsed(opened.row.id);
-      return res.send({ models, cannotDraw: cannotDraw(opened.row.provider, models) });
+      return res.send({ models, imageModels, cannotDraw: cannotDraw(opened.row.provider, models) });
     } catch (err) {
       return fail(res, err, "list that key's models");
     }

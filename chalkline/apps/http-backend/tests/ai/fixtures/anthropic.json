@@ -18,5 +18,36 @@
     ],
     "stop_reason": "tool_use",
     "usage": { "input_tokens": 210, "output_tokens": 64 }
+  },
+  "describeCutOff": {
+    "id": "msg_fixture",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5",
+    "content": [{ "type": "text", "text": "This is a screenshot of a website homepage for \"ChalkLine,\" a shared whiteboard tool. The header has navigation links \"Screens,\" \"About,\" \"Get started,\" \"Github,\" and a \"Sign in\" button.\n\nThe central headline reads \"Think out loud, draw it together.\" with subtext: \"ChalkLine is a shared whiteboard for sketching flows, mapping ideas and drawing with your team, live. Open a board, send the link, start thinking.\" Below is an input field labeled \"Name your first board\" with placeholder \"Sprint planning, user flow, anything\" and a \"Start drawing\" button, plus a \"Join a board\" link.\n\nThe page is decorated with hand-drawn style sketches: a flowchart on the left (\"new idea,\" \"worth it?,\" \"park it,\" \"sketch it,\" \"ship\"), a mind-map on the right (\"launch,\" \"users,\" \"pricing,\" \"copy,\" \"beta list\"), a lightbulb doodle, a stic" }],
+    "stop_reason": "max_tokens",
+    "usage": { "input_tokens": 677, "output_tokens": 300 }
+  },
+  "notesAsText": {
+    "id": "msg_fixture",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5",
+    "content": [
+      { "type": "tool_use", "id": "toolu_1", "name": "sticky_notes", "input": { "groups": "\n{\"groups\":[{\"title\":\"Flow Gaps\",\"color\":\"red\",\"notes\":[\"No arrow from 'Password correct?' to error message\",\"Stray 'No' text not attached to any arrow\",\"Error message box has no path back to End\",\"Retry loop could repeat infinitely, no attempt limit\",\"No branch for empty username/password fields\"]},{\"title\":\"Security\",\"color\":\"amber\",\"notes\":[\"Password field shown without masking indication\",\"No lockout after repeated failed login attempts\",\"No logging of failed login attempts\",\"No multi-factor authentication step modeled\"]},{\"title\":\"UX/Process\",\"color\":\"blue\",\"notes\":[\"Forgot password flow not represented in diagram\",\"No timeout or session expiry after dashboard shown\",\"No loading/network-failure state during check\",\"Diagram oversimplifies real login error handling\"]}]}\n" } }
+    ],
+    "stop_reason": "tool_use",
+    "usage": { "input_tokens": 2766, "output_tokens": 894 }
+  },
+  "wireframeSpilled": {
+    "id": "msg_fixture",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5",
+    "content": [
+      {"type": "tool_use", "id": "toolu_1", "name": "wireframe", "input": {"device": "desktop", "screens": "\n<parameter name=\"id\">dashboard", "title": "Dashboard", "header": "ShopAdmin", "nav": ["Dashboard", "Orders", "Products", "Customers", "Settings"], "body": [{"type": "heading", "text": "Overview"}, {"type": "row", "parts": [{"type": "card", "title": "Sales Today", "items": ["$4,280"]}, {"type": "card", "title": "Orders", "items": ["132"]}, {"type": "card", "title": "Visitors", "items": ["2,045"]}, {"type": "card", "title": "Conversion", "items": ["3.4%"]}]}, {"type": "divider"}, {"type": "heading", "text": "Recent Orders"}, {"type": "list", "items": ["#1042 - Jane Doe - $89.00 - Shipped", "#1041 - Mike Lee - $152.00 - Processing", "#1040 - Ana Silva - $45.50 - Delivered", "#1039 - Tom Baker - $230.00 - Pending"]}, {"type": "divider"}, {"type": "heading", "text": "Top Products"}, {"type": "list", "items": ["Wireless Headphones - 320 sold", "Running Shoes - 275 sold", "Coffee Mug - 210 sold"]}]}}
+    ],
+    "stop_reason": "tool_use",
+    "usage": { "input_tokens": 84, "output_tokens": 599 }
   }
 }

@@ -25,7 +25,7 @@ export type FlowLayout = {
 };
 
 const NODE_GAP = 50; // between neighbours in a row
-const LANE_GAP = 20; // between arrows passing through the same row
+const LANE_GAP = 30; // between arrows passing through the same row; 20 let a loop crowd a branch
 const ROW_GAP = 80; // between rows; dagre halves it when arrows have words, which get rows of their own
 const LABEL_OFFSET = 10; // between an arrow and its words
 // shortest run between a row and an arrow turning in the gap beside it: room

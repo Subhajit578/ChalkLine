@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { graphOf, nodeAt, type Graph } from "../../draw/graph.ts";
 import type { Shape } from "../../draw/Game";
 import type { Labelled } from "../../draw/labels";
-import { arrow, boxOf, circle, line, rect, sequence, text } from "./board.ts";
+import { arrow, boxOf, circle, flow, group, image, line, org, rect, sequence, text } from "./board.ts";
 
 const read = (g: Graph) => ({
   nodes: g.nodes.map((n) => [n.shape.id, n.name]),
@@ -12,21 +12,7 @@ const read = (g: Graph) => ({
 });
 
 test("the AI's login flowchart reads back as its steps, its arrows and their Yes and No", () => {
-  // as the board stored it: arrows stop 6px short of each outline, the loop back leaves the decision's slanted side
-  const board = [
-    circle("start", 1160, -1, 44, "Start"),
-    rect("password", 1028, 123, 264, 70, { kind: "parallelogram", label: "Enter password" }),
-    rect("valid", 1070, 298, 180, 100, { kind: "rhombus", label: "Valid?" }),
-    rect("in", 1080, 503, 160, 70, { label: "Signed in" }),
-    circle("end", 1160, 693, 40, "End"),
-    arrow("a1", [1160, 49], [1160, 117]),
-    arrow("a2", [1160, 199], [1160, 292]),
-    arrow("a3", [1160, 404], [1160, 497]),
-    text("yes", 1171, 439, "Yes"),
-    arrow("a4", [1108, 321], [1108, 199]),
-    text("no", 1118, 234, "No"),
-    arrow("a5", [1160, 579], [1160, 647]),
-  ];
+  const board = flow();
   assert.deepEqual(read(graphOf(board, boxOf)), {
     nodes: [["start", "Start"], ["password", "Enter password"], ["valid", "Valid?"], ["in", "Signed in"], ["end", "End"]],
     edges: [
@@ -41,16 +27,7 @@ test("the AI's login flowchart reads back as its steps, its arrows and their Yes
 });
 
 test("the AI's org chart reads back: lines meet the outlines and share their first stretch", () => {
-  const board = [
-    rect("ceo", 1770, 189, 120, 70, { label: "Ada Park\nCEO" }),
-    rect("cto", 1577, 329, 120, 50, { label: "CTO" }),
-    rect("coo", 1807, 329, 120, 50, { label: "COO" }),
-    rect("web", 1502, 449, 120, 50, { label: "Web team" }),
-    line("l1", [1830, 259], [1830, 294], [1637, 294], [1637, 329]),
-    line("l2", [1830, 259], [1830, 294], [1867, 294], [1867, 329]),
-    line("l3", [1637, 379], [1637, 414], [1562, 414], [1562, 449]),
-  ];
-  const g = graphOf(board, boxOf);
+  const g = graphOf(org(), boxOf);
   assert.deepEqual(read(g).edges, [["l1", "ceo", "cto", ""], ["l2", "ceo", "coo", ""], ["l3", "cto", "web", ""]]);
   assert.equal(g.nodes[0]!.name, "Ada Park\nCEO");
 });
@@ -71,15 +48,7 @@ test("an end inside a box, or stopped a little short of it, is on it; further ou
 });
 
 test("an end belongs to the box inside a group, not the group; the group is named by its title", () => {
-  const board = [
-    rect("group", 0, 0, 400, 300),
-    text("title", 20, 10, "Checkout"),
-    rect("cart", 40, 80, 120, 60, { label: "Cart" }),
-    rect("pay", 240, 80, 120, 60, { label: "Pay" }),
-    rect("done", 500, 80, 120, 60, { label: "Done" }),
-    arrow("in", [166, 110], [234, 110]),
-    arrow("out", [366, 110], [494, 110]),
-  ];
+  const board = group();
   assert.deepEqual(read(graphOf(board, boxOf)), {
     nodes: [["group", "Checkout"], ["cart", "Cart"], ["pay", "Pay"], ["done", "Done"]],
     edges: [["in", "cart", "pay", ""], ["out", "pay", "done", ""]],
@@ -176,4 +145,28 @@ test("an end on no box can sit on a line instead: a message on the lifelines it 
   const on = Object.fromEntries([...g.edges, ...g.loose].map((e) => [e.shape.id, [e.from ?? e.fromLine, e.to ?? e.toLine]]));
   assert.deepEqual(on, { la: ["a", null], lb: ["b", null], lc: ["c", null], m1: ["la", "lb"], m2: ["lb", "lc"], m3: ["lc", "lb"], loop: ["lb", "lb"] });
   assert.deepEqual(read(g).loose.filter(([, , , label]) => label), [["m1", null, null, "Order"], ["m2", null, null, "Charge"], ["m3", null, null, "OK"], ["loop", null, null, "Save"]]);
+});
+
+test("an arrow can end on an image, inside it or a little short of it; words on it name it; a box drawn on it wins", () => {
+  const g = graphOf(
+    [
+      image("pic", 0, 0, 200, 100),
+      text("cap", 20, 10, "Login"),
+      rect("hl", 20, 50, 60, 30),
+      rect("b", 300, 20, 100, 60),
+      arrow("to", [294, 50], [206, 50]),
+      arrow("on", [294, 70], [50, 65]),
+    ],
+    boxOf,
+  );
+  assert.deepEqual(g.nodes.map((n) => [n.shape.id, n.name, n.parent]), [["pic", "Login", null], ["hl", "", "pic"], ["b", "", null]]);
+  assert.deepEqual(g.edges.map((e) => [e.shape.id, e.from, e.to]), [["to", "b", "pic"], ["on", "b", "hl"]]);
+});
+
+test("each box knows the words inside it and the innermost box around it", () => {
+  const g = graphOf([...group(), rect("labelled", 700, 0, 200, 100, { label: "API" }), text("note", 720, 40, "rate limited")], boxOf);
+  const of = (id: string) => g.nodes.find((n) => n.shape.id === id)!;
+  assert.deepEqual(of("group").words.map((t) => t.id), ["title"]);
+  assert.deepEqual([of("group").parent, of("cart").parent, of("pay").parent, of("done").parent], [null, "group", "group", null]);
+  assert.deepEqual([of("labelled").name, of("labelled").words.map((t) => t.text)], ["API", ["rate limited"]]);
 });

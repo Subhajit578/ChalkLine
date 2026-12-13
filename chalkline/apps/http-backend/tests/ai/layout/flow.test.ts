@@ -57,19 +57,19 @@ function holds(nodes: FlowNode[], edges: FlowEdge[], out: FlowLayout, why: strin
     });
   });
 
-  // two arrows never run along the same line, unless they leave one node or arrive at one
+  // two arrows never run along the same line, or side by side closer than a loop's port keeps from other lines
+  // (PORT_CLEARANCE, the least room the layout leaves), unless they leave one node or arrive at one
   out.routes.forEach((a, i) =>
     out.routes.forEach((b, j) => {
       if (j <= i || edges[i]!.from === edges[j]!.from || edges[i]!.to === edges[j]!.to) return;
       for (let k = 0; k + 1 < a.length; k++) {
         for (let m = 0; m + 1 < b.length; m++) {
           const [p, q, u, v] = [a[k]!, a[k + 1]!, b[m]!, b[m + 1]!];
-          const along = vertical(p, q) && vertical(u, v) && p.x === u.x
-            ? Math.min(Math.max(p.y, q.y), Math.max(u.y, v.y)) - Math.max(Math.min(p.y, q.y), Math.min(u.y, v.y))
-            : !vertical(p, q) && !vertical(u, v) && p.y === u.y
-              ? Math.min(Math.max(p.x, q.x), Math.max(u.x, v.x)) - Math.max(Math.min(p.x, q.x), Math.min(u.x, v.x))
-              : 0;
-          assert.ok(along <= 0, `${why}: ${edges[i]!.from}→${edges[i]!.to} and ${edges[j]!.from}→${edges[j]!.to} share ${along}px of line`);
+          if (vertical(p, q) !== vertical(u, v)) continue;
+          const [apart, along] = vertical(p, q)
+            ? [Math.abs(p.x - u.x), Math.min(Math.max(p.y, q.y), Math.max(u.y, v.y)) - Math.max(Math.min(p.y, q.y), Math.min(u.y, v.y))]
+            : [Math.abs(p.y - u.y), Math.min(Math.max(p.x, q.x), Math.max(u.x, v.x)) - Math.max(Math.min(p.x, q.x), Math.min(u.x, v.x))];
+          assert.ok(along <= 0 || apart >= 8, `${why}: ${edges[i]!.from}→${edges[i]!.to} and ${edges[j]!.from}→${edges[j]!.to} run ${apart}px apart for ${along}px`);
         }
       }
     })

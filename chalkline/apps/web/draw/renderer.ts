@@ -1,6 +1,8 @@
 import { Handle } from "./hitTest";
 import { CYLINDER_CAP, polygonOf, type RectKind } from "./routing";
 export type Point = { x: number; y: number };
+/** How a box or circle is filled: absent is hatched, "none" an outline alone, "solid" a tint of its colour. */
+export type Fill = "none" | "solid";
 
 /**
  * How much to round an elbow corner. Applies to lines and arrow shafts only -
@@ -11,6 +13,8 @@ const CORNER_RADIUS = 12;
 
 /** Distance between the shading lines inside rectangles and circles, in world units. */
 const HATCH_GAP = 8;
+// how strongly a solid fill shows its shape's colour: light enough that the words on it stay readable in either theme
+const TINT_ALPHA = 0.18;
 // a dashed line's dash and gap, in world units
 const DASH = [8, 6];
 
@@ -357,7 +361,7 @@ export class ShapeRenderer {
   }
 
   /** A rectangle, or one of the outlines that share its box (`kind`). */
-  rect(x: number, y: number, width: number, height: number, color: string, shade: string, kind?: RectKind) {
+  rect(x: number, y: number, width: number, height: number, color: string, shade: string, kind?: RectKind, fill?: Fill) {
     // dragging right-to-left or upwards gives negative sizes, so normalise to a
     // top-left origin before the corner maths
     const left = width < 0 ? x + width : x;
@@ -389,7 +393,7 @@ export class ShapeRenderer {
       // the rectangle turns into a lozenge
       outline.roundRect(left, top, w, h, Math.min(CORNER_RADIUS, w / 2, h / 2));
     }
-    this.hatch(outline, left, top, w, h, shade);
+    this.inside(outline, left, top, w, h, color, shade, fill);
 
     this.ctx.strokeStyle = color;
     this.ctx.lineWidth = this.strokeWidth(1);
@@ -398,11 +402,11 @@ export class ShapeRenderer {
   }
 
   /** A circle, or a sphere: the same disc with the near half of its equator. */
-  circle(centerX: number, centerY: number, radius: number, color: string, shade: string, kind?: "sphere") {
+  circle(centerX: number, centerY: number, radius: number, color: string, shade: string, kind?: "sphere", fill?: Fill) {
     const r = Math.abs(radius);
     const outline = new Path2D();
     outline.arc(centerX, centerY, r, 0, Math.PI * 2);
-    this.hatch(outline, centerX - r, centerY - r, r * 2, r * 2, shade);
+    this.inside(outline, centerX - r, centerY - r, r * 2, r * 2, color, shade, fill);
 
     this.ctx.strokeStyle = color;
     this.ctx.lineWidth = this.strokeWidth(1);
@@ -412,6 +416,17 @@ export class ShapeRenderer {
       equator.ellipse(centerX, centerY, r, r * 0.3, 0, 0, Math.PI);
       this.ctx.stroke(equator);
     }
+  }
+
+  /** What goes inside an outline, before its stroke so the edge sits on top: hatching, a tint, or nothing. */
+  private inside(outline: Path2D, left: number, top: number, w: number, h: number, color: string, shade: string, fill?: Fill) {
+    if (fill === "none") return;
+    if (fill !== "solid") return this.hatch(outline, left, top, w, h, shade);
+    this.ctx.save();
+    this.ctx.globalAlpha = TINT_ALPHA;
+    this.ctx.fillStyle = color;
+    this.ctx.fill(outline);
+    this.ctx.restore();
   }
 
   /**

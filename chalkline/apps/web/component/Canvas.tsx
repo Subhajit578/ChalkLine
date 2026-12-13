@@ -38,6 +38,8 @@ import {
   Compass,
   Grid2x2,
   FileDown,
+  FileCode2,
+  Workflow,
   GripVertical,
   GripHorizontal,
   StickyNote as NoteIcon,
@@ -45,13 +47,21 @@ import {
 import { Game, TextRequest } from "@/draw/Game";
 import type { Edge } from "@/draw/routing";
 import TextOverlay from "./TextOverlay";
-import { makeNotice, ToastStack, type Notice } from "./Toast";
+import { makeNotice, ToastStack, type Notice, type NoticeAction } from "./Toast";
+import { useAutoTitle } from "./useAutoTitle";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ExportTextDialog } from "./ExportTextDialog";
+import { toMermaid } from "@/draw/mermaid";
+import { toPlantUml } from "@/draw/plantuml";
 import { BoardPeople } from "./BoardPeople";
 import { StickyNote, wasNoteOpen } from "./StickyNote";
 import { clearOfToolbar } from "@/draw/placement";
 import { saveBoardAsPdf } from "@/lib/pdf";
 import { AiPanel } from "./AiPanel";
+import type { AiRequest } from "./AiChat";
+import { ChangesNote } from "./ChangesNote";
+import { FoundNote } from "./FoundNote";
+import { readFound } from "@/draw/found";
 import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
 import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONTS } from "@/draw/renderer";
 import type { ConnectionStatus, RoomConnection } from "@/draw/connection";
@@ -92,10 +102,15 @@ export function Canvas({
   connection,
   connectionStatus,
   connectionMessage,
+  autoTitle,
+  onRename,
 }: {
   roomId: string;
   /** the canvas's name, used for the exported filename */
   slug: string;
+  /** whether this board may still be named from what's on it: unnamed, and ours */
+  autoTitle: boolean;
+  onRename: (name: string) => void;
   /** socket to this board; RoomCanvas owns and closes it */
   connection: RoomConnection;
   connectionStatus: ConnectionStatus;
@@ -124,6 +139,7 @@ export function Canvas({
   // an export is seconds of work, not a toggle: the button is disabled
   // while one runs so a double press cannot start two
   const [exporting, setExporting] = useState(false);
+  const [textExport, setTextExport] = useState<{ format: TextFormat; text: string; leftOut: string[]; selection: boolean } | null>(null);
   // mirrored from Game so the zoom readout and the text editor can react to
   // it; Game remains the owner, this is a copy for rendering
   const [camera, setCamera] = useState<Camera>(IDENTITY_CAMERA);
@@ -140,8 +156,8 @@ export function Canvas({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const showNotice = useCallback(
-    (message: string, tone: "error" | "info" | "success" = "error") => {
-      setNotices((current) => [...current, makeNotice(message, tone)]);
+    (message: string, tone: "error" | "info" | "success" = "error", action?: NoticeAction) => {
+      setNotices((current) => [...current, makeNotice(message, tone, false, action)]);
     },
     []
   );
@@ -151,6 +167,7 @@ export function Canvas({
   }, []);
   const { theme, choice, cycle } = useTheme();
   const palette = THEMES[theme];
+  useAutoTitle(game, roomId, autoTitle, onRename, showNotice);
 
   // Connection status as a notice that stays while it's true. Drawing
   // continues offline (changes are queued), but the user must know not to
@@ -224,10 +241,42 @@ export function Canvas({
     game?.setOnGenerationsChange(setAiUndoable);
   }, [game]);
 
-  const [aiOpen, setAiOpen] = useState(false);
-  const [selectionCount, setSelectionCount] = useState(0);
+  // Opened from a search result: the shapes it named are read off the address once, and taken off it,
+  // so a reload doesn't highlight them again. They wait for the board to load
+  const wanted = useRef<string[] | null>(null);
+  const [found, setFound] = useState<ReadonlySet<string> | null>(null);
+  const dismissFound = useCallback(() => setFound(null), []);
   useEffect(() => {
-    game?.setOnSelectionChange(setSelectionCount);
+    const ids = readFound(window.location.hash);
+    if (!ids) return;
+    wanted.current = ids;
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  }, []);
+  useEffect(() => {
+    game?.setOnLoaded(() => {
+      const ids = wanted.current && new Set(wanted.current);
+      wanted.current = null;
+      // when none of them are on the board any more the game says so, and there's nothing to point at
+      if (ids && game.zoomToShapes(ids)) setFound(ids);
+    });
+  }, [game]);
+
+  const [aiOpen, setAiOpen] = useState(false);
+  // a summary the changes note asked for, until the Ask tab takes it
+  const [aiRequest, setAiRequest] = useState<AiRequest | null>(null);
+  const summariseChanges = useCallback((ids: string[]) => {
+    setAiRequest({ id: Date.now(), question: "Summarise what changed since my last visit", focus: ids });
+    setAiOpen(true);
+  }, []);
+  const takeAiRequest = useCallback(() => setAiRequest(null), []);
+  const [selectionCount, setSelectionCount] = useState(0);
+  // moves on every change, even one that keeps the count (one image selected instead of another)
+  const [selectionKey, setSelectionKey] = useState(0);
+  useEffect(() => {
+    game?.setOnSelectionChange((n) => {
+      setSelectionCount(n);
+      setSelectionKey((k) => k + 1);
+    });
   }, [game]);
 
   // "/" opens the AI panel, unless the key is being typed into a field or a dialog has the keyboard
@@ -251,11 +300,6 @@ export function Canvas({
   // it is how a screenshot gets onto a board.
   useEffect(() => {
     if (!game) return;
-
-    // addImage places the picture at a point on the board, so a drop position
-    // has to cross from screen to world first - otherwise a drop lands
-    // somewhere else entirely once the board has been scrolled
-    const centre = () => game.viewportCentreWorld();
 
     // Whether this drag is carrying a file at all. During dragover the files
     // themselves are not readable yet - only the item list is - so the kind
@@ -287,6 +331,9 @@ export function Canvas({
         return;
       }
 
+      // a drop lands where it was dropped, so its position crosses from screen
+      // to world first - otherwise it lands somewhere else once the board has
+      // been scrolled. A paste or the image button finds a clear spot itself.
       const rect = (e.target as HTMLElement)?.getBoundingClientRect?.();
       game.addImage(
         file,
@@ -327,7 +374,7 @@ export function Canvas({
         return;
       }
       e.preventDefault();
-      game.addImage(file, centre());
+      game.addImage(file);
     };
 
     window.addEventListener("drop", onDrop);
@@ -378,7 +425,7 @@ export function Canvas({
 
   function handlePickImage(file: File) {
     if (!game) return;
-    game.addImage(file, game.viewportCentreWorld());
+    game.addImage(file);
   }
 
   function handleClear() {
@@ -415,6 +462,19 @@ export function Canvas({
     } finally {
       setExporting(false);
     }
+  }
+
+  /** PDF, or the board as diagram text, with the same scope: the selection when there is one. */
+  function handleExport(format: ExportFormat) {
+    if (format === "pdf") return void handleExportPdf();
+    if (!game) return;
+    const selection = game.hasSelection();
+    const { text, leftOut } = TEXT_FORMATS[format].write(game.exportDiagram());
+    if (!text) {
+      showNotice(selection ? "Nothing in the selection to export as a diagram" : "Nothing to export as a diagram yet", "info");
+      return;
+    }
+    setTextExport({ format, text, leftOut, selection });
   }
 
   return (
@@ -495,6 +555,18 @@ export function Canvas({
         />
       )}
 
+      {textExport && (
+        <ExportTextDialog
+          title={TEXT_FORMATS[textExport.format].title}
+          subtitle={`${textExport.selection ? "The selection" : "The board"} as ${TEXT_FORMATS[textExport.format].title}.`}
+          text={textExport.text}
+          leftOut={textExport.leftOut}
+          fileName={`${slug}${textExport.selection ? "-selection" : ""}.${TEXT_FORMATS[textExport.format].extension}`}
+          onNotice={showNotice}
+          onClose={() => setTextExport(null)}
+        />
+      )}
+
       {/* accept + capture together: desktop gets a file picker, mobile offers
           the camera as well, which is the "camera photos" route */}
       <input
@@ -552,16 +624,31 @@ export function Canvas({
           roomId={roomId}
           palette={palette}
           selectionCount={selectionCount}
+          selectionKey={selectionKey}
+          aiUndoable={aiUndoable}
           viewport={size}
           avoid={aiAvoid}
           dock={aiDock}
           onDock={setAiDock}
           toolbar={toolbarRect}
           onClose={() => setAiOpen(false)}
+          request={aiRequest}
+          onRequestTaken={takeAiRequest}
         />
       )}
 
-      <TopRightCorner avoid={toolbarRect} onPlaced={setCornerRect}>
+      <TopRightCorner
+        avoid={toolbarRect}
+        onPlaced={setCornerRect}
+        below={
+          game && (
+            <>
+              {found && <FoundNote game={game} ids={found} palette={palette} onDismiss={dismissFound} />}
+              <ChangesNote game={game} roomId={roomId} palette={palette} onSummarise={summariseChanges} quiet={found !== null} />
+            </>
+          )
+        }
+      >
         <StickyNote roomId={roomId} open={noteOpen} onOpenChange={setNoteOpen} palette={palette} />
         <BoardPeople roomId={roomId} connection={connection} palette={palette} />
       </TopRightCorner>
@@ -584,7 +671,7 @@ export function Canvas({
         onZoomOut={() => game?.zoomBy(1 / 1.2)}
         onResetView={() => game?.resetView()}
         onZoomToFit={() => game?.zoomToFit()}
-        onExportPdf={handleExportPdf}
+        onExport={handleExport}
         exporting={exporting}
         gridOn={gridOn}
         onToggleGrid={() => game?.toggleGrid()}
@@ -604,7 +691,18 @@ export function Canvas({
  * board, each opening downwards from the corner's right edge. Moves out from
  * under the toolbar when it is docked over the corner.
  */
-function TopRightCorner({ avoid, onPlaced, children }: { avoid: DOMRect | null; onPlaced: (rect: DOMRect) => void; children: ReactNode }) {
+function TopRightCorner({
+  avoid,
+  onPlaced,
+  below,
+  children,
+}: {
+  avoid: DOMRect | null;
+  onPlaced: (rect: DOMRect) => void;
+  /** under the row, right-aligned: the search note and the changes note */
+  below?: ReactNode;
+  children: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [placed, setPlaced] = useState<CSSProperties>({});
 
@@ -634,12 +732,14 @@ function TopRightCorner({ avoid, onPlaced, children }: { avoid: DOMRect | null; 
         right: DOCK_MARGIN,
         zIndex: 30,
         display: "flex",
-        alignItems: "center",
+        flexDirection: "column",
+        alignItems: "flex-end",
         gap: 8,
         ...placed,
       }}
     >
-      {children}
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>{children}</div>
+      {below}
     </div>
   );
 }
@@ -668,7 +768,7 @@ function TopBar({
   onZoomOut,
   onResetView,
   onZoomToFit,
-  onExportPdf,
+  onExport,
   exporting,
   gridOn,
   onToggleGrid,
@@ -697,7 +797,7 @@ function TopBar({
   onZoomOut: () => void;
   onResetView: () => void;
   onZoomToFit: () => void;
-  onExportPdf: () => void;
+  onExport: (format: ExportFormat) => void;
   exporting: boolean;
   gridOn: boolean;
   onToggleGrid: () => void;
@@ -949,13 +1049,15 @@ function TopBar({
         {...iconProps}
       />
 
-      <IconButton
-        onClick={onExportPdf}
-        activated={exporting}
+      <ToolGroup
+        items={EXPORT_ITEMS}
+        active={exporting}
+        onPress={() => {}}
+        onPick={onExport}
         icon={<FileDown size={20} />}
-        title={exporting ? "Exporting…" : "Export as PDF"}
-        disabled={exporting}
-        {...iconProps}
+        title={exporting ? "Exporting…" : "Export the board, or the selection"}
+        menuLabel="Export"
+        {...menuProps}
       />
 
       <IconButton
@@ -1043,6 +1145,18 @@ const ARROW_TOOLS: GroupItem<Tool>[] = [
   { id: "arrow", label: "Elbow arrow", icon: <CornerDownRight size={20} /> },
 ];
 
+type ExportFormat = "pdf" | "mermaid" | "plantuml";
+type TextFormat = Exclude<ExportFormat, "pdf">;
+const TEXT_FORMATS = {
+  mermaid: { title: "Mermaid", extension: "mmd", write: toMermaid },
+  plantuml: { title: "PlantUML", extension: "puml", write: toPlantUml },
+} as const;
+const EXPORT_ITEMS: GroupItem<ExportFormat>[] = [
+  { id: "pdf", label: "PDF", icon: <FileDown size={20} /> },
+  { id: "mermaid", label: "Mermaid", icon: <Workflow size={20} /> },
+  { id: "plantuml", label: "PlantUML", icon: <FileCode2 size={20} /> },
+];
+
 /** Each font shown as "Aa" set in itself. */
 const FONT_ITEMS: GroupItem<string>[] = FONTS.map((f) => ({
   id: f.family,
@@ -1078,8 +1192,8 @@ function ToolGroup<T extends string>({
   iconProps,
 }: {
   items: GroupItem<T>[];
-  /** the option shown on the button and checked in the menu */
-  current: T;
+  /** the option shown on the button and checked in the menu; none for a menu of actions, which shows their names */
+  current?: T;
   active: boolean;
   onPress: () => void;
   onPick: (id: T) => void;
@@ -1102,7 +1216,7 @@ function ToolGroup<T extends string>({
 
   useEffect(() => {
     if (!menuAt) return;
-    menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+    (menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? menuRef.current?.querySelector("button"))?.focus();
     const close = (e: PointerEvent | KeyboardEvent) => {
       if (e instanceof KeyboardEvent) {
         if (e.key !== "Escape") return;
@@ -1176,33 +1290,39 @@ function ToolGroup<T extends string>({
             }}
           >
             {items.map((item) => {
-              const on = item.id === shown.id;
+              const actions = current === undefined;
+              const on = !actions && item.id === shown.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  role="menuitemradio"
-                  aria-checked={on}
-                  // icon only on screen; the name stays for hover and screen readers
+                  role={actions ? "menuitem" : "menuitemradio"}
+                  aria-checked={actions ? undefined : on}
+                  // a tool's icon only on screen, an action's name beside it; the name stays for hover and screen readers
                   aria-label={item.label}
-                  title={item.label}
+                  title={actions ? undefined : item.label}
                   onClick={() => {
                     onPick(item.id);
                     setMenuAt(null);
                   }}
                   style={{
-                    display: "grid",
-                    placeItems: "center",
-                    padding: 8,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 10,
+                    padding: actions ? "8px 14px 8px 10px" : 8,
                     border: "none",
-                    borderRadius: 999,
+                    borderRadius: actions ? 8 : 999,
                     background: on ? palette.panelBorder : "transparent",
                     color: on ? palette.accent : palette.panelText,
-                    lineHeight: 0,
+                    font: "inherit",
+                    fontSize: 14,
+                    lineHeight: actions ? "20px" : 0,
                     cursor: "pointer",
                   }}
                 >
                   {item.icon}
+                  {actions && <span style={{ flex: 1, textAlign: "left" }}>{item.label}</span>}
                 </button>
               );
             })}

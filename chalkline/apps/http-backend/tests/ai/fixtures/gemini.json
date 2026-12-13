@@ -17,5 +17,44 @@
       }
     ],
     "usageMetadata": { "promptTokenCount": 210, "candidatesTokenCount": 64, "totalTokenCount": 274 }
+  },
+  "image": {
+    "candidates": [
+      {
+        "content": { "role": "model", "parts": [{ "text": "Here is your image." }, { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" } }] },
+        "finishReason": "STOP",
+        "index": 0
+      }
+    ],
+    "usageMetadata": { "promptTokenCount": 12, "candidatesTokenCount": 1290, "totalTokenCount": 1302 },
+    "modelVersion": "gemini-2.5-flash-image"
+  },
+  "imageBlocked": {
+    "promptFeedback": { "blockReason": "SAFETY" },
+    "usageMetadata": { "promptTokenCount": 12, "totalTokenCount": 12 }
+  },
+  "embed": {
+    "embeddings": [{ "values": "<768 numbers>" }, { "values": "<768 numbers>" }],
+    "usageMetadata": { "promptTokenCount": 12, "promptTokenDetails": [{ "modality": "TEXT", "tokenCount": 12 }] }
+  },
+  "badKey": {
+    "error": {
+      "code": 400,
+      "message": "API key not valid. Please pass a valid API key.",
+      "status": "INVALID_ARGUMENT",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "reason": "API_KEY_INVALID",
+          "domain": "googleapis.com",
+          "metadata": { "service": "generativelanguage.googleapis.com" }
+        },
+        {
+          "@type": "type.googleapis.com/google.rpc.LocalizedMessage",
+          "locale": "en-US",
+          "message": "API key not valid. Please pass a valid API key."
+        }
+      ]
+    }
   }
 }

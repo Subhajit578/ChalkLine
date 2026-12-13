@@ -17,7 +17,8 @@ export const anthropicAdapter: Adapter = {
     body: {
       model,
       max_tokens: req.maxTokens,
-      system: req.system,
+      // one cache mark on the system prompt covers the tools too, which come before it in the cache's order
+      system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }],
       messages: [
         {
           role: "user",
@@ -60,5 +61,16 @@ export const anthropicAdapter: Adapter = {
         ],
       },
     };
+  },
+
+  streaming: (request) => ({ ...request, body: { ...(request.body as object), stream: true } }),
+
+  delta: ({ data }) => {
+    const e = JSON.parse(data);
+    if (e.type === "content_block_delta") return { text: e.delta?.type === "text_delta" ? e.delta.text : undefined };
+    if (e.type === "message_start") return { usage: { input: e.message?.usage?.input_tokens } };
+    if (e.type === "message_delta") return { truncated: e.delta?.stop_reason === "max_tokens", usage: { output: e.usage?.output_tokens } };
+    if (e.type === "message_stop") return { done: true };
+    return { failed: e.type === "error" };
   },
 };

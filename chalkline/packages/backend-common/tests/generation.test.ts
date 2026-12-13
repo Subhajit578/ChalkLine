@@ -28,6 +28,15 @@ test("a shape of the generation, sent by its owner into its room, is AI-made, wh
   });
 });
 
+test("a made image is a generation of one: moved it passes, another picture or size doesn't", () => {
+  const image = { type: "image", data: { x: 0, y: 0, width: 480, height: 480, hash: "ab".repeat(32), color: "ink" } };
+  const { ids, ticket } = mintGeneration({ owner, roomId, shapes: [image] });
+  const check = (shape: object) => isGeneratedBy(ticket, { owner, roomId, shapeId: ids[0]!, shape: shape as typeof image });
+  assert.ok(check(moved(image, 300, -40)));
+  assert.equal(check({ type: "image", data: { ...image.data, hash: "cd".repeat(32) } }), false);
+  assert.equal(check({ type: "image", data: { ...image.data, width: 960 } }), false);
+});
+
 test("refused: a shape that no longer looks as generated, or another slot's shape", () => {
   const { ids, ticket } = mintGeneration({ owner, roomId, shapes });
   const check = (i: number, shape: object) => isGeneratedBy(ticket, { owner, roomId, shapeId: ids[i]!, shape: shape as typeof rect });

@@ -1,17 +1,27 @@
 "use client";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import axios from "axios";
-import { ArrowUp, GripVertical, Loader2, Sparkles, X } from "lucide-react";
+import { GripVertical, Sparkles, X } from "lucide-react";
 import type { Game } from "@/draw/Game";
-import { aiDraw, aiTidy } from "@/draw/http";
+import { aiAnnotate, aiBrainstorm, aiDraw, aiImage, aiTidy, aiWords, imageDescription, type GenerationResult, type WordsMode } from "@/draw/http";
+import { visionCopy } from "@/draw/vision";
 import type { Area } from "@/draw/placement";
 import type { Palette } from "@/draw/theme";
 import { listAiKeys } from "@/lib/aiKeys";
-import { errorMessage } from "@/lib/errors";
+import { errorMessage, RequestFailed } from "@/lib/errors";
 import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
+import { AiChat, type AiRequest } from "./AiChat";
+import { linkStyle, MAX_PROMPT, pillStyle, PromptBox } from "./PromptBox";
 
-/** the same cap as MAX_AI_PROMPT in @repo/common/types, which the server enforces */
-const MAX_LENGTH = 1000;
+type Tab = "draw" | "ask";
+// the tab last used, and the language last translated into, while the page is open
+let lastTab: Tab = "draw";
+let lastLanguage = "";
+
+const LANGUAGES = [
+  "Arabic", "Bengali", "Chinese (Simplified)", "Chinese (Traditional)", "Dutch", "English", "French", "German", "Greek", "Hebrew", "Hindi",
+  "Indonesian", "Italian", "Japanese", "Korean", "Polish", "Portuguese", "Russian", "Spanish", "Swedish", "Thai", "Turkish", "Ukrainian", "Vietnamese",
+];
 
 type Status =
   | { kind: "idle" }
@@ -27,8 +37,9 @@ const skipped = (n: number) => (n > 0 ? ` · ${n} skipped` : "");
 const widthOn = (edge: Dock["edge"]) => (edge === "top" || edge === "bottom" ? 520 : 340);
 
 /**
- * Ask ChalkLine AI: with nothing selected it draws what you describe; with
- * two or more shapes selected it tidies them. Docks to any edge the way the
+ * Ask ChalkLine AI. Draw: with nothing selected it draws what you describe;
+ * with two or more shapes selected it tidies them. Ask: a private chat about
+ * the board. Docks to any edge the way the
  * toolbar does, and keeps clear of it; the board stays usable underneath -
  * you can change the selection while it is open.
  */
@@ -37,17 +48,25 @@ export function AiPanel({
   roomId,
   palette,
   selectionCount,
+  selectionKey,
+  aiUndoable,
   viewport,
   avoid,
   dock,
   onDock,
   toolbar,
   onClose,
+  request,
+  onRequestTaken,
 }: {
   game: Game;
   roomId: string;
   palette: Palette;
   selectionCount: number;
+  /** changes whenever the selection does */
+  selectionKey: number;
+  /** AI actions this tab can take back; the toolbar's undo changes it, and the panel's Undo is checked again */
+  aiUndoable: number;
   viewport: { w: number; h: number };
   /** what it must not cover: the toolbar and the top-right corner */
   avoid: Area[];
@@ -57,11 +76,24 @@ export function AiPanel({
   /** where the toolbar is on screen, so a new drawing is not put under it */
   toolbar: Area | null;
   onClose: () => void;
+  /** a summary asked for from outside (the changes note), which the Ask tab runs */
+  request?: AiRequest | null;
+  onRequestTaken?: () => void;
 }) {
+  const [tab, setTab] = useState<Tab>(() => (request ? "ask" : lastTab));
+  const tabIds = useId();
   const [text, setText] = useState("");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [using, setUsing] = useState("");
   const [noKey, setNoKey] = useState(false);
+  // the language field, while Translate… has it open; the topic field, while Brainstorm… has
+  const [language, setLanguage] = useState<string | null>(null);
+  const [topic, setTopic] = useState<string | null>(null);
+  // what Image… should make, and what Annotate… should label, while their fields are open
+  const [imagePrompt, setImagePrompt] = useState<string | null>(null);
+  const [labelWhat, setLabelWhat] = useState<string | null>(null);
+  // the one image selected, and its description once it has one (undefined until the first lookup answers)
+  const [picture, setPicture] = useState<{ hash: string; description?: string | null } | null>(null);
   const abort = useRef<AbortController | null>(null);
   const {
     ref: panel,
@@ -95,8 +127,17 @@ export function AiPanel({
     setText((current) => (current === lastSent.current ? "" : current));
   }, [mode]);
 
+  const pick = (next: Tab) => {
+    lastTab = next;
+    setTab(next);
+  };
+
+  // Ask focuses its own box
   useEffect(() => {
-    field.current?.focus();
+    if (tab === "draw") field.current?.focus();
+  }, [tab]);
+
+  useEffect(() => {
     let cancelled = false;
     listAiKeys()
       .then((keys) => {
@@ -114,10 +155,40 @@ export function AiPanel({
     };
   }, []);
 
+  useEffect(() => {
+    const selected = game.selectedImage();
+    setPicture(selected && { hash: selected.hash });
+    if (!selected) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // an image just added is described in the background, so look again a few times
+    const look = async (tries: number) => {
+      const description = await imageDescription(selected.hash).catch(() => null);
+      if (cancelled) return;
+      setPicture({ hash: selected.hash, description: description || null });
+      if (!description && tries > 1) timer = setTimeout(() => void look(tries - 1), 3000);
+    };
+    void look(4);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [game, selectionKey]);
+
   // no key means no text box to type in: land on the way to add one
   useEffect(() => {
     if (noKey) keyLink.current?.focus();
   }, [noKey]);
+
+  // a request goes to Ask, or nowhere without a key
+  useEffect(() => {
+    if (!request) return;
+    if (noKey) onRequestTaken?.();
+    else {
+      lastTab = "ask";
+      setTab("ask");
+    }
+  }, [request, noKey, onRequestTaken]);
 
   async function send() {
     if (!canSend) return;
@@ -136,12 +207,124 @@ export function AiPanel({
         const { count: moved, undoId } = game.applyTidy(ops, ids);
         setStatus({ kind: "done", message: moved > 0 ? `Tidied ${count(moved, "shape")}${skipped(rejected)}` : "They were already tidy", undoId });
       } else {
-        const result = await aiDraw(roomId, instruction, controller.signal);
-        const covered = [panel.current?.getBoundingClientRect(), toolbar].filter((area): area is Area => area != null);
-        const { count: drawn, undoId } = game.applyGeneration(result, covered);
-        setStatus({ kind: "done", message: `Drew ${count(drawn, "shape")}${skipped(result.rejected)}`, undoId });
+        const { message, undoId } = place(await aiDraw(roomId, instruction, controller.signal));
+        setStatus({ kind: "done", message, undoId });
       }
       lastSent.current = sent;
+    } catch (err) {
+      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
+    } finally {
+      game.setAiBusy(false);
+      abort.current = null;
+    }
+  }
+
+  /** A drawing put on the board beside what's there, in the part of the screen the panel and toolbar leave free, and what to say about it. */
+  function place(result: GenerationResult, anchor?: { id: string; x: number; y: number }) {
+    const covered = [panel.current?.getBoundingClientRect(), toolbar].filter((area): area is Area => area != null);
+    const { count: drawn, undoId } = game.applyGeneration(result, covered, anchor);
+    // notes and labels are the tinted boxes, counted as such however they were asked for
+    const notes = result.shapes.filter((s) => s.type === "rect" && s.fill === "solid").length;
+    const what =
+      result.diagram === "image" ? "Added an image"
+      : result.diagram === "annotations" ? `Labelled ${count(notes, "part")}`
+      : result.diagram === "sticky_notes" ? `Added ${count(notes, "note")}`
+      : `Drew ${count(drawn, "shape")}`;
+    return { message: `${what}${skipped(result.rejected)}`, undoId };
+  }
+
+  /** Brainstorm: sticky notes about the board, the selection marked as what they're about, on the topic typed. */
+  async function brainstorm(about: string) {
+    if (busy || noKey) return;
+    field.current?.focus();
+    const board = game.boardDigest();
+    if (!about && board.nodes.length + board.sequences.length + board.words.length === 0) {
+      setStatus({ kind: "done", message: "Say what to brainstorm about, or draw something first", undoId: null });
+      return;
+    }
+    const controller = new AbortController();
+    abort.current = controller;
+    setStatus({ kind: "busy" });
+    game.setAiBusy(true);
+    try {
+      const { message, undoId } = place(await aiBrainstorm(roomId, about, board, controller.signal));
+      setStatus({ kind: "done", message, undoId });
+    } catch (err) {
+      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
+    } finally {
+      game.setAiBusy(false);
+      abort.current = null;
+    }
+  }
+
+  /** Image…: a picture made from words with your key's Images model, placed like a drawing. */
+  async function makeImage(prompt: string) {
+    if (busy || noKey) return;
+    field.current?.focus();
+    const controller = new AbortController();
+    abort.current = controller;
+    setStatus({ kind: "busy" });
+    game.setAiBusy(true);
+    try {
+      const { message, undoId } = place(await aiImage(roomId, prompt, controller.signal));
+      setStatus({ kind: "done", message, undoId });
+    } catch (err) {
+      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
+    } finally {
+      game.setAiBusy(false);
+      abort.current = null;
+    }
+  }
+
+  /** Annotate…: labels for the selected image's parts beside it, each with an arrow, from a copy at a size models read whole. */
+  async function annotate(what: string) {
+    if (busy || noKey) return;
+    field.current?.focus();
+    const controller = new AbortController();
+    abort.current = controller;
+    setStatus({ kind: "busy" });
+    game.setAiBusy(true);
+    try {
+      const target = await game.annotateTarget();
+      if (!target) throw new RequestFailed("That image couldn't be loaded, so it can't be annotated");
+      const copy = await visionCopy(target.bitmap).catch(() => {
+        throw new RequestFailed("This browser couldn't prepare that image");
+      });
+      const result = await aiAnnotate(roomId, what, copy, target.box, controller.signal);
+      const { message, undoId } = place(result, { id: target.id, x: target.box.x, y: target.box.y });
+      setStatus({ kind: "done", message, undoId });
+    } catch (err) {
+      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
+    } finally {
+      game.setAiBusy(false);
+      abort.current = null;
+    }
+  }
+
+  /** Fix spelling or Translate: the words on the selection, or else the board, changed in place for everyone. */
+  async function words(wordsMode: WordsMode, into?: string) {
+    if (busy || noKey) return;
+    // the button is disabled while this runs, which would drop focus onto the board
+    field.current?.focus();
+    const { items, total } = game.wordsTarget();
+    const where = selectionCount > 0 ? "in the selection" : "on the board";
+    if (items.length === 0) {
+      setStatus({ kind: "done", message: `No words ${where} to ${wordsMode === "spelling" ? "check" : "translate"}`, undoId: null });
+      return;
+    }
+    const controller = new AbortController();
+    abort.current = controller;
+    setStatus({ kind: "busy" });
+    game.setAiBusy(true);
+    try {
+      const { changes, skipped: unanswered } = await aiWords(roomId, { mode: wordsMode, language: into, items }, controller.signal);
+      const { count: changed, undoId } = game.applyWords(changes, new Map(items.map((i) => [i.id, i.text])));
+      const done =
+        wordsMode === "spelling"
+          ? changed > 0 ? `Fixed ${count(changed, "shape")}` : "No spelling mistakes found"
+          : changed > 0 ? `Translated ${count(changed, "shape")} into ${into}` : `Nothing needed translating into ${into}`;
+      const rest = total > items.length ? ` · did ${items.length} of ${total} - select the rest to do them` : "";
+      setStatus({ kind: "done", message: `${done}${skipped(unanswered)}${rest}`, undoId });
     } catch (err) {
       setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
     } finally {
@@ -166,15 +349,29 @@ export function AiPanel({
     color: palette.panelMuted,
     cursor: "pointer",
   };
-  const link: CSSProperties = {
-    padding: 0,
-    border: "none",
-    background: "none",
-    color: palette.accent,
+  const link = linkStyle(palette);
+  // Translate's language and Brainstorm's topic, typed in place of their button
+  const fieldStyle: CSSProperties = {
+    flex: 1,
+    minWidth: 0,
+    padding: "2px 10px",
+    border: `1px solid ${palette.accent}`,
+    borderRadius: 999,
+    background: "transparent",
+    color: palette.panelText,
     font: "inherit",
-    textDecoration: "underline",
-    cursor: "pointer",
+    fontSize: 12,
   };
+  const tabStyle = (on: boolean): CSSProperties => ({
+    padding: "2px 8px",
+    border: "none",
+    borderRadius: 6,
+    background: on ? `color-mix(in oklab, ${palette.accent} 16%, transparent)` : "transparent",
+    color: on ? palette.panelText : palette.panelMuted,
+    font: "inherit",
+    fontWeight: on ? 600 : 400,
+    cursor: "pointer",
+  });
 
   return (
     <section
@@ -222,7 +419,28 @@ export function AiPanel({
           <GripVertical size={16} />
         </button>
         <Sparkles size={16} aria-hidden color={palette.accent} />
-        <strong>{mode === "tidy" ? `Tidy ${count(selectionCount, "shape")}` : "Draw"}</strong>
+        <div role="tablist" aria-label="ChalkLine AI" style={{ display: "flex", gap: 2 }}>
+          {(["draw", "ask"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              id={`${tabIds}-${t}`}
+              aria-selected={tab === t}
+              aria-controls={`${tabIds}-panel`}
+              tabIndex={tab === t ? 0 : -1}
+              onClick={() => pick(t)}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                pick(t === "draw" ? "ask" : "draw");
+              }}
+              style={tabStyle(tab === t)}
+            >
+              {t === "ask" ? "Ask" : mode === "tidy" ? `Tidy ${count(selectionCount, "shape")}` : "Draw"}
+            </button>
+          ))}
+        </div>
         <span
           style={{ flex: 1, minWidth: 0, fontSize: 12, color: palette.panelMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
         >
@@ -233,124 +451,277 @@ export function AiPanel({
         </button>
       </header>
 
-      {noKey ? (
-        <p style={{ margin: 0, padding: "4px 2px 6px", color: palette.panelMuted }}>
-          ChalkLine AI uses your own API key. Add one from the{" "}
-          <a ref={keyLink} href="/dashboard" style={{ color: palette.accent }}>
-            dashboard
-          </a>
-          : your account → AI keys.
-        </p>
-      ) : (
-        <>
-          <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-            <textarea
-              ref={field}
-              aria-label={mode === "tidy" ? "How to tidy the selected shapes" : "What to draw"}
+      <div role="tabpanel" id={`${tabIds}-panel`} aria-labelledby={`${tabIds}-${tab}`} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {noKey ? (
+          <p style={{ margin: 0, padding: "4px 2px 6px", color: palette.panelMuted }}>
+            ChalkLine AI uses your own API key. Add one from the{" "}
+            <a ref={keyLink} href="/dashboard" style={{ color: palette.accent }}>
+              dashboard
+            </a>
+            : your account → AI keys.
+          </p>
+        ) : tab === "ask" ? (
+          <AiChat game={game} roomId={roomId} palette={palette} selectionCount={selectionCount} request={request} onRequestTaken={onRequestTaken} />
+        ) : (
+          <>
+            <PromptBox
+              field={field}
               value={text}
-              maxLength={MAX_LENGTH}
-              rows={2}
-              placeholder={mode === "tidy" ? "How should they line up? Enter alone just tidies them" : "Describe a diagram to draw"}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-              style={{
-                flex: 1,
-                resize: "none",
-                boxSizing: "border-box",
-                padding: 8,
-                border: `1px solid ${palette.panelBorder}`,
-                borderRadius: 8,
-                background: "transparent",
-                color: palette.panelText,
-                font: "inherit",
-                fontSize: 14,
-                lineHeight: 1.4,
-              }}
+              onChange={setText}
+              onSend={() => void send()}
+              canSend={canSend}
+              busy={busy}
+              label={mode === "tidy" ? "How to tidy the selected shapes" : "What to draw"}
+              sendLabel={mode === "tidy" ? "Tidy" : "Draw"}
+              placeholder={mode === "tidy" ? "How should they line up? Enter alone just tidies them" : "Describe a diagram, screen or brainstorm"}
+              palette={palette}
             />
-            {/* never swapped for Cancel: a late click on Cancel would land on it and send again */}
-            <button
-              type="button"
-              onClick={() => void send()}
-              disabled={!canSend}
-              aria-label={mode === "tidy" ? "Tidy" : "Draw"}
-              title="Send (Enter)"
-              style={{
-                display: "grid",
-                placeItems: "center",
-                width: 36,
-                height: 36,
-                border: "none",
-                borderRadius: 999,
-                background: palette.accent,
-                color: "#fff",
-                opacity: canSend ? 1 : 0.4,
-                cursor: canSend ? "pointer" : "default",
-              }}
-            >
-              {busy ? <Loader2 size={18} aria-hidden className="motion-safe:animate-spin" /> : <ArrowUp size={18} />}
-            </button>
-          </div>
 
-          <p
-            role="status"
-            aria-live="polite"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              minHeight: 18,
-              margin: 0,
-              paddingLeft: 2,
-              fontSize: 12,
-              color: status.kind === "error" ? palette.colors.red : palette.panelMuted,
-            }}
-          >
-            {status.kind === "busy" && (
-              <>
-                Asking ChalkLine AI…
+            {picture && picture.description !== undefined && (
+              <p style={{ margin: 0, paddingLeft: 2, fontSize: 12, color: palette.panelMuted, overflowWrap: "anywhere" }}>
+                {picture.description ? `This image: ${picture.description}` : "This image isn't described yet."}
+              </p>
+            )}
+
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void words("spelling")}
+                title={`Fix the spelling of the words ${selectionCount > 0 ? "in the selection" : "on the board"}`}
+                style={pillStyle(palette, !busy)}
+              >
+                Fix spelling
+              </button>
+              {language === null ? (
                 <button
                   type="button"
-                  style={link}
+                  disabled={busy}
                   onClick={() => {
-                    abort.current?.abort();
-                    field.current?.focus();
+                    setTopic(null);
+                    setImagePrompt(null);
+                    setLabelWhat(null);
+                    setLanguage(lastLanguage);
                   }}
+                  title={`Translate the words ${selectionCount > 0 ? "in the selection" : "on the board"}`}
+                  style={pillStyle(palette, !busy)}
                 >
-                  Cancel
+                  Translate…
                 </button>
-              </>
-            )}
-            {status.kind === "error" && status.message}
-            {status.kind === "done" && (
-              <>
-                {status.message}
-                {status.undoId && (
-                  <>
-                    {" · "}
-                    <button
-                      type="button"
-                      style={link}
-                      onClick={() => {
-                        const undone = game.undoGeneration(status.undoId!);
-                        setStatus({ kind: "done", message: undone ? "Undone" : "Nothing left to undo", undoId: null });
+              ) : (
+                <input
+                  autoFocus
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  onBlur={() => setLanguage((current) => (current?.trim() ? current : null))}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Escape") {
+                      // closes the field, not the panel
+                      e.stopPropagation();
+                      setLanguage(null);
+                      field.current?.focus();
+                    } else if (e.key === "Enter" && language.trim().length >= 2) {
+                      e.preventDefault();
+                      lastLanguage = language.trim();
+                      setLanguage(null);
+                      void words("translate", lastLanguage);
+                    }
+                  }}
+                  list={`${tabIds}-languages`}
+                  maxLength={40}
+                  aria-label="Language to translate into, then Enter"
+                  placeholder="Into which language? Enter"
+                  style={fieldStyle}
+                />
+              )}
+              {topic === null ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setLanguage(null);
+                    setImagePrompt(null);
+                    setLabelWhat(null);
+                    setTopic("");
+                  }}
+                  title={`Sticky notes about ${selectionCount > 0 ? "the selection" : "the board"}`}
+                  style={pillStyle(palette, !busy)}
+                >
+                  Brainstorm…
+                </button>
+              ) : (
+                <input
+                  autoFocus
+                  value={topic}
+                  onChange={(e) => setTopic(e.target.value)}
+                  onBlur={() => setTopic((current) => (current?.trim() ? current : null))}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Escape") {
+                      // closes the field, not the panel
+                      e.stopPropagation();
+                      setTopic(null);
+                      field.current?.focus();
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const about = topic.trim();
+                      setTopic(null);
+                      void brainstorm(about);
+                    }
+                  }}
+                  maxLength={MAX_PROMPT}
+                  aria-label="What to brainstorm about, then Enter; Enter alone brainstorms about the board"
+                  placeholder="About what? Enter"
+                  style={fieldStyle}
+                />
+              )}
+              {imagePrompt === null ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setLanguage(null);
+                    setTopic(null);
+                    setLabelWhat(null);
+                    setImagePrompt("");
+                  }}
+                  title="An image made from words, with your key's Images model"
+                  style={pillStyle(palette, !busy)}
+                >
+                  Image…
+                </button>
+              ) : (
+                <input
+                  autoFocus
+                  value={imagePrompt}
+                  onChange={(e) => setImagePrompt(e.target.value)}
+                  onBlur={() => setImagePrompt((current) => (current?.trim() ? current : null))}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Escape") {
+                      // closes the field, not the panel
+                      e.stopPropagation();
+                      setImagePrompt(null);
+                      field.current?.focus();
+                    } else if (e.key === "Enter" && imagePrompt.trim()) {
+                      e.preventDefault();
+                      const prompt = imagePrompt.trim();
+                      setImagePrompt(null);
+                      void makeImage(prompt);
+                    }
+                  }}
+                  maxLength={MAX_PROMPT}
+                  aria-label="What image to make, then Enter"
+                  placeholder="An image of what? Enter"
+                  style={fieldStyle}
+                />
+              )}
+              {picture &&
+                (labelWhat === null ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setLanguage(null);
+                      setTopic(null);
+                      setImagePrompt(null);
+                      setLabelWhat("");
+                    }}
+                    title="Labels for this image's parts, with arrows"
+                    style={pillStyle(palette, !busy)}
+                  >
+                    Annotate…
+                  </button>
+                ) : (
+                  <input
+                    autoFocus
+                    value={labelWhat}
+                    onChange={(e) => setLabelWhat(e.target.value)}
+                    onBlur={() => setLabelWhat((current) => (current?.trim() ? current : null))}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Escape") {
+                        // closes the field, not the panel
+                        e.stopPropagation();
+                        setLabelWhat(null);
                         field.current?.focus();
-                      }}
-                    >
-                      Undo
-                    </button>
-                  </>
-                )}
-              </>
-            )}
-            {status.kind === "idle" && text.length > MAX_LENGTH - 100 && `${text.length} / ${MAX_LENGTH}`}
-          </p>
-        </>
-      )}
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        const what = labelWhat.trim();
+                        setLabelWhat(null);
+                        void annotate(what);
+                      }
+                    }}
+                    maxLength={MAX_PROMPT}
+                    aria-label="What to label, then Enter; Enter alone labels the main parts"
+                    placeholder="Label what? Enter"
+                    style={fieldStyle}
+                  />
+                ))}
+              <datalist id={`${tabIds}-languages`}>
+                {LANGUAGES.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </div>
+
+            <p
+              role="status"
+              aria-live="polite"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                minHeight: 18,
+                margin: 0,
+                paddingLeft: 2,
+                fontSize: 12,
+                color: status.kind === "error" ? palette.colors.red : palette.panelMuted,
+              }}
+            >
+              {status.kind === "busy" && (
+                <>
+                  Asking ChalkLine AI…
+                  <button
+                    type="button"
+                    style={link}
+                    onClick={() => {
+                      abort.current?.abort();
+                      field.current?.focus();
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </>
+              )}
+              {status.kind === "error" && status.message}
+              {status.kind === "done" && (
+                <>
+                  {status.message}
+                  {status.undoId && aiUndoable > 0 && game.canUndoGeneration(status.undoId) && (
+                    <>
+                      {" · "}
+                      <button
+                        type="button"
+                        style={link}
+                        onClick={() => {
+                          const undone = game.undoGeneration(status.undoId!);
+                          setStatus({ kind: "done", message: undone ? "Undone" : "Nothing left to undo", undoId: null });
+                          field.current?.focus();
+                        }}
+                      >
+                        Undo
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+              {status.kind === "idle" && text.length > MAX_PROMPT - 100 && `${text.length} / ${MAX_PROMPT}`}
+            </p>
+          </>
+        )}
+      </div>
     </section>
   );
 }

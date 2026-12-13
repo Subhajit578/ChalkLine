@@ -1,0 +1,144 @@
+{
+  "nodes": [
+    {
+      "ref": "n3",
+      "name": "Valid?",
+      "shape": "diamond",
+      "focus": true
+    },
+    {
+      "ref": "n1",
+      "name": "Start",
+      "shape": "circle"
+    },
+    {
+      "ref": "n2",
+      "name": "Enter password",
+      "shape": "parallelogram"
+    },
+    {
+      "ref": "n4",
+      "name": "Signed in",
+      "shape": "box"
+    },
+    {
+      "ref": "n5",
+      "name": "End",
+      "shape": "circle"
+    },
+    {
+      "ref": "n6",
+      "name": "Checkout",
+      "shape": "box"
+    },
+    {
+      "ref": "n7",
+      "name": "Cart",
+      "shape": "box",
+      "parent": "n6"
+    },
+    {
+      "ref": "n8",
+      "name": "Pay",
+      "shape": "box",
+      "parent": "n6"
+    },
+    {
+      "ref": "n9",
+      "name": "Done",
+      "shape": "box"
+    },
+    {
+      "ref": "n13",
+      "name": "",
+      "shape": "image",
+      "hash": "abababababababababababababababababababababababababababababababab"
+    }
+  ],
+  "links": [
+    {
+      "from": "n1",
+      "to": "n2",
+      "directed": true
+    },
+    {
+      "from": "n2",
+      "to": "n3",
+      "directed": true
+    },
+    {
+      "from": "n3",
+      "to": "n4",
+      "label": "Yes",
+      "directed": true
+    },
+    {
+      "from": "n3",
+      "to": "n2",
+      "label": "No",
+      "directed": true
+    },
+    {
+      "from": "n4",
+      "to": "n5",
+      "directed": true
+    },
+    {
+      "from": "n7",
+      "to": "n8",
+      "directed": true
+    },
+    {
+      "from": "n8",
+      "to": "n9",
+      "directed": true
+    }
+  ],
+  "sequences": [
+    {
+      "participants": [
+        "Shopper",
+        "API",
+        "Bank"
+      ],
+      "messages": [
+        {
+          "from": 0,
+          "to": 1,
+          "label": "Order"
+        },
+        {
+          "from": 1,
+          "to": 2,
+          "label": "Charge"
+        },
+        {
+          "from": 2,
+          "to": 1,
+          "label": "OK"
+        },
+        {
+          "from": 1,
+          "to": 1,
+          "label": "Save"
+        }
+      ]
+    }
+  ],
+  "loose": [
+    {
+      "from": "n9",
+      "directed": true
+    }
+  ],
+  "words": [
+    {
+      "text": "Remember tax",
+      "focus": true
+    }
+  ],
+  "left": {
+    "freehand": 1,
+    "cut": 0
+  }
+}

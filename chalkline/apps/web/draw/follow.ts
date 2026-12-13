@@ -21,9 +21,9 @@ type Mark = { line: string; at: Point; gap: Point };
 /** A line or arrow as it was, where each end sits on what moves (null for an end that stays), its words, and whether its box carries it whole. */
 export type Follower = { shape: Connector; ends: [Spot | Mark | null, Spot | Mark | null]; words: Words[]; carried: boolean };
 
-/** Every line and arrow, not itself among `moving`, with an end on a box, circle or line that is; those carried whole first. */
+/** Every line and arrow, not itself among `moving`, with an end on a box, circle, image or line that is; those carried whole first. */
 export function followersOf(shapes: Shape[], moving: Set<string>, boxOf: BoxOf): Follower[] {
-  if (!shapes.some((s) => moving.has(s.id) && ["rect", "circle", "line", "arrow"].includes(s.type))) return [];
+  if (!shapes.some((s) => moving.has(s.id) && ["rect", "circle", "image", "line", "arrow"].includes(s.type))) return [];
   const graph = graphOf(shapes, boxOf);
   const lines = [...graph.edges, ...graph.loose].filter(({ shape }) => !moving.has(shape.id));
   const boxes = new Map(graph.nodes.map((n) => [n.shape.id, boxOf(n.shape)]));

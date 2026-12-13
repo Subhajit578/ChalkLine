@@ -12,6 +12,9 @@ export type Box = { left: number; top: number; right: number; bottom: number };
 /** How match_size may change a shape: per axis, both axes by one factor, or not at all. */
 export type Resize = "stretch" | "uniform" | "none";
 
+/** The least room distribute leaves between shapes that could collide: when they don't fit their span, the row grows. */
+export const MIN_GAP = 40;
+
 /** Scale by (sx, sy) about the shape's own top-left, then move by (dx, dy). */
 export type Change = { dx: number; dy: number; sx: number; sy: number };
 
@@ -66,11 +69,16 @@ export function tidy(items: { box: Box; resize: Resize }[], ops: TidyOp[]): Chan
       const start = (i: number) => (across ? boxes[i]!.left : boxes[i]!.top);
       const size = (i: number) => (across ? width(i) : height(i));
       const order = boxes.map((_, i) => i).sort((a, b) => start(a) + size(a) / 2 - (start(b) + size(b) / 2));
-      if (order.length < 3) continue;
+      if (order.length < 2) continue;
       const first = order[0]!;
       const last = order[order.length - 1]!;
       const span = start(last) + size(last) - start(first);
-      const gap = (span - order.reduce((sum, i) => sum + size(i), 0)) / (order.length - 1);
+      const even = (span - order.reduce((sum, i) => sum + size(i), 0)) / (order.length - 1);
+      // shapes apart on the other axis (a column spread across) can't collide however close they come along this one
+      const lo = (i: number) => (across ? boxes[i]!.top : boxes[i]!.left);
+      const hi = (i: number) => (across ? boxes[i]!.bottom : boxes[i]!.right);
+      const couldCollide = order.some((a, k) => order.slice(k + 1).some((b) => lo(a) < hi(b) && lo(b) < hi(a)));
+      const gap = couldCollide ? Math.max(MIN_GAP, even) : even;
       let cursor = start(first);
       for (const i of order) {
         const delta = cursor - start(i);

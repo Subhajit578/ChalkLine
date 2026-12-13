@@ -5,17 +5,23 @@ import {JWT_SECRET, JWT_ALGORITHM, isAllowedOrigin} from '@repo/backend-common/c
 import { AI_USER_ID } from '@repo/backend-common/generation'
 import { aiKeyRoutes } from './ai/keys'
 import { aiRoutes } from './ai/routes'
-import {CreateUserSchema,SigninUserSchema,CreateRoomSchema,ClaimAccountSchema,PresignUploadSchema,ConfirmUploadSchema,UpdateAvatarSchema,SaveNoteSchema,MAX_IMAGE_BYTES} from "@repo/common/types";
+import { imageRoutes } from './ai/makeImage'
+import { chatRoutes } from './ai/chat'
+import { visibleRooms } from './rooms'
+import { searchRoutes } from './search/routes'
+import {CreateUserSchema,SigninUserSchema,CreateRoomSchema,NewRoomSchema,ClaimAccountSchema,PresignUploadSchema,ConfirmUploadSchema,UpdateAvatarSchema,SaveNoteSchema,MAX_IMAGE_BYTES} from "@repo/common/types";
 import { guestUsername, MAX_NAME_ATTEMPTS } from "./guestNames";
 import { startGuestSweeper, GUEST_TTL_DAYS, deleteAccount } from "./guestCleanup";
 import { startFileSweeper } from "./fileCleanup";
-import { presignPut, headObject, publicUrl, getObjectBytes, putObject, deleteObject, tempKey, storageHealth } from "./storage";
-import { readDimensions, sniffImageType } from "./imageSize";
+import { connectDatabase } from "./database";
+import { presignPut, headObject, publicUrl, getObjectBytes, deleteObject, tempKey, storageHealth } from "./storage";
+import { ImageRefused, MAX_STORAGE_BYTES_PER_USER, STORAGE_FULL, storedBytes, storeImage } from "./files";
+import { queueDescribe } from "./ai/describe";
 import { STYLES, isAvatarId, randomAvatarId, avatarFor } from "./avatars";
 import { prismaClient, dbGuard } from "@repo/db-package/client"
 import cors from "cors"
 import compression from "compression"
-import { createHash, randomUUID } from "crypto"
+import { createHash, randomInt, randomUUID } from "crypto"
 import rateLimit from "express-rate-limit"
 import helmet from "helmet"
 import zlib from "zlib"
@@ -86,9 +92,10 @@ app.use(compression({
   // nested under `brotli`: a top-level `params` is read for gzip and
   // silently ignored here, which looks like it worked and does nothing
   brotli: { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 6 } },
+  // compression holds a response back until it ends, and Ask's answer streams
+  filter: (req, res) => req.path !== "/ai/ask" && compression.filter(req, res),
 }))
 
-app.use(express.json())
 /**
  * Who may call this API from a browser.
  *
@@ -109,6 +116,11 @@ app.use(cors({
   },
   credentials: true,
 }))
+
+// after cors(), so a body refused as unreadable or too large still reaches the browser with its message;
+// an image to annotate travels in the body, everything else keeps express's 100 KB
+app.use("/ai/annotate", express.json({ limit: "3mb" }))
+app.use(express.json())
 
 /**
  * Rate limits on the endpoints worth attacking.
@@ -162,19 +174,23 @@ const createRoomLimiter = perUserLimit(60 * 60 * 1000, 30, "Too many new canvase
 const joinLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many attempts to open canvases - wait a few minutes");
 const presignLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many uploads - wait a few minutes");
 const confirmLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many uploads - wait a few minutes");
+const fileInfoLimiter = perUserLimit(10 * 60 * 1000, 600, "Too many requests - wait a few minutes");
 // the note autosaves after a pause in typing, so steady typing stays well under this
 const noteLimiter = perUserLimit(60 * 1000, 120, "Saving the note too often - wait a moment");
 const aiLimiter = perUserLimit(60 * 1000, 10, "Slow down - wait a minute before asking the AI again");
 const aiKeyLimiter = perUserLimit(10 * 60 * 1000, 20, "Too many key checks - wait a few minutes");
+/** Reading and clearing your chat, not asking: that goes through aiLimiter. */
+const chatLimiter = perUserLimit(60 * 1000, 60, "Too many chat requests - wait a moment");
+const searchLimiter = perUserLimit(60 * 1000, 30, "Too many searches - wait a moment");
 
 app.use(aiKeyRoutes(aiKeyLimiter));
 app.use(aiRoutes(aiLimiter));
+app.use(imageRoutes(aiLimiter));
+app.use(chatRoutes(aiLimiter, chatLimiter));
+app.use(searchRoutes(searchLimiter));
 
 /** Max canvases per account. */
 const MAX_ROOMS_PER_USER = 100;
-
-/** Max image bytes per account. */
-const MAX_STORAGE_BYTES_PER_USER = 250 * 1024 * 1024;
 
 /**
  * Liveness, and a window into the breakers.
@@ -566,15 +582,20 @@ app.post("/account/claim", isLoggedIn, async (req, res) => {
         return res.status(500).send({ message: "Could not save those details" })
     }
 })
-/** Creates a canvas. Refusals are 4xx with a string message. */
+const STAND_IN_ATTEMPTS = 5
+/** "Untitled board 7f3a": 19 characters, so it fits the 20 a name may have. */
+const standInName = () => `Untitled board ${randomInt(36 ** 4).toString(36).padStart(4, "0")}`
+
+/** Creates a canvas, named or not. Refusals are 4xx with a string message. */
 app.post("/room", isLoggedIn, createRoomLimiter, async (req,res) => {
-    const parsed = CreateRoomSchema.safeParse(req.body);
+    const parsed = NewRoomSchema.safeParse(req.body ?? {});
     if(!parsed.success){
         return res.status(400).send({
             message: parsed.error.issues[0]?.message ?? "That name is not valid"
         })
     }
     const userId = req.userId!;
+    const named = parsed.data.slug;
     try{
         const owned = await prismaClient.room.count({ where: { adminId: userId } })
         if (owned >= MAX_ROOMS_PER_USER) {
@@ -582,10 +603,16 @@ app.post("/room", isLoggedIn, createRoomLimiter, async (req,res) => {
                 message: `You have reached the limit of ${MAX_ROOMS_PER_USER} canvases. Delete one to make another.`
             })
         }
-        const room = await prismaClient.room.create({
-            data: { slug: parsed.data.slug, adminId: userId }
-        })
-        return res.status(201).send({ roomId : room.id, slug : room.slug, shareId : room.shareId })
+        // names are unique site-wide, so an unnamed board gets a stand-in that is too
+        for (let attempt = 1; ; attempt++) {
+            const slug = named ?? standInName()
+            try {
+                const room = await prismaClient.room.create({ data: { slug, adminId: userId, autoTitle: !named } })
+                return res.status(201).send({ roomId : room.id, slug : room.slug, shareId : room.shareId })
+            } catch (err: any) {
+                if (named || err?.code !== "P2002" || attempt === STAND_IN_ATTEMPTS) throw err
+            }
+        }
     } catch (err: any){
         if (err?.code === "P2002") {
             return res.status(409).send({ message: "A canvas with that name already exists" })
@@ -598,7 +625,7 @@ app.post("/room", isLoggedIn, createRoomLimiter, async (req,res) => {
     }
 })
 
-const ROOM_FIELDS = { id: true, slug: true, shareId: true, adminId: true, createdAt: true } as const
+const ROOM_FIELDS = { id: true, slug: true, shareId: true, adminId: true, createdAt: true, autoTitle: true } as const
 
 /**
  * Finds the room a link points at for this user, or null.
@@ -725,6 +752,56 @@ app.get("/people/:roomId", isLoggedIn, async (req, res) => {
         return res.status(500).send({ message: "Could not load who is on this board" })
     }
 })
+
+/** Shapes listed per kind of change; past this the note says there was more. */
+const MAX_CHANGES = 500
+
+/**
+ * What others added or changed on a board since you last left it, by shape
+ * id and who did it, with their names. Nothing on a first visit. Deleted
+ * shapes are simply gone, and your own work is left out.
+ */
+app.get("/changes/:roomId", isLoggedIn, async (req, res) => {
+    const roomId = Number(req.params.roomId)
+    const userId = req.userId!
+    if (!Number.isInteger(roomId)) return res.status(404).send({ message: "Invalid Room Id" })
+    try {
+        if (!(await inRoom(roomId, userId))) return res.status(404).send({ message: "Invalid Room Id" })
+        const visit = await prismaClient.boardVisit.findUnique({ where: { roomId_userId: { roomId, userId } }, select: { seenAt: true } })
+        if (!visit) return res.send({ since: null, added: [], changed: [], names: {}, more: false })
+        const seen = visit.seenAt
+        // someone else's, or no one's any more (their account is gone)
+        const notMine = (field: "userId" | "editedById") => ({ OR: [{ [field]: null }, { [field]: { not: userId } }] })
+        const [added, changed] = await Promise.all([
+            prismaClient.shape.findMany({
+                where: { roomId, createdAt: { gt: seen }, ...notMine("userId") },
+                select: { id: true, userId: true },
+                orderBy: { createdAt: "asc" },
+                take: MAX_CHANGES + 1,
+            }),
+            prismaClient.shape.findMany({
+                where: { roomId, editedAt: { gt: seen }, createdAt: { lte: seen }, ...notMine("editedById") },
+                select: { id: true, editedById: true },
+                orderBy: { editedAt: "asc" },
+                take: MAX_CHANGES + 1,
+            }),
+        ])
+        const list = <T extends { id: string }>(rows: T[], by: (row: T) => string | null) =>
+            rows.slice(0, MAX_CHANGES).map((row) => ({ id: row.id, by: by(row) }))
+        const result = {
+            since: seen.toISOString(),
+            added: list(added, (s) => s.userId),
+            changed: list(changed, (s) => s.editedById),
+            more: added.length > MAX_CHANGES || changed.length > MAX_CHANGES,
+        }
+        const ids = [...new Set([...result.added, ...result.changed].flatMap((c) => (c.by ? [c.by] : [])))]
+        const people = ids.length ? await prismaClient.user.findMany({ where: { id: { in: ids } }, select: { id: true, username: true } }) : []
+        return res.send({ ...result, names: Object.fromEntries(people.map((p) => [p.id, p.username])) })
+    } catch (err) {
+        console.error("[changes] could not load what changed on a board", err)
+        return res.status(500).send({ message: "Could not load what changed on this board" })
+    }
+})
 /** Whether someone can open a board: its owner or a member, as for /shapes. */
 async function inRoom(roomId: number, userId: string) {
     const room = await prismaClient.room.findUnique({
@@ -817,34 +894,16 @@ app.post("/room/:key/join", isLoggedIn, joinLimiter, async (req, res) => {
  * dashboard can group them and only offer rename or delete on its own.
  */
 app.get("/rooms", isLoggedIn, async(req, res) => {
-    const userId = req.userId!
-    // independent queries, run together
-    const [owned, memberships] = await Promise.all([
-        prismaClient.room.findMany({
-            where : {adminId : userId},
-            orderBy: {createdAt: "desc"},
-            select : {id:true, slug: true, shareId: true, createdAt:true}
-        }),
-        prismaClient.roomMember.findMany({
-            where: { userId },
-            orderBy: { joinedAt: "desc" },
-            select: {
-                joinedAt: true,
-                room: { select: { id: true, slug: true, shareId: true, createdAt: true, admin: { select: { id: true, username: true, photo: true } } } },
-            },
-        }),
-    ])
-    const joined = memberships.map(({ joinedAt, room: { admin, ...room } }) => ({
-        ...room,
-        joinedAt,
-        owner: admin.username,
-        // resolve here: owners predating avatars have a blank column
-        ownerAvatar: avatarFor(admin.photo, admin.id),
-        owned: false,
-    }))
+    const { owned, joined } = await visibleRooms(req.userId!)
     res.send({
-        rooms: owned.map((r) => ({ ...r, owned: true })),
-        joined,
+        rooms: owned.map(({ id, slug, shareId, createdAt }) => ({ id, slug, shareId, createdAt, owned: true })),
+        joined: joined.map(({ id, slug, shareId, createdAt, joinedAt, admin }) => ({
+            id, slug, shareId, createdAt, joinedAt,
+            owner: admin.username,
+            // resolve here: owners predating avatars have a blank column
+            ownerAvatar: avatarFor(admin.photo, admin.id),
+            owned: false,
+        })),
     })
 })
 
@@ -863,11 +922,11 @@ app.delete("/room/:id" , isLoggedIn, async(req, res) => {
     if(room.adminId !== req.userId) {
         return res.status(403).send({message : "Not your room"})
     }
-    await prismaClient.$transaction([
-        prismaClient.shape.deleteMany({ where: { roomId: id } }),
-        prismaClient.roomMember.deleteMany({ where: { roomId: id } }),
-        prismaClient.room.delete({ where: { id } }),
-    ])
+    await prismaClient.$transaction(async (tx) => {
+        await tx.shape.deleteMany({ where: { roomId: id } })
+        await tx.roomMember.deleteMany({ where: { roomId: id } })
+        await tx.room.delete({ where: { id } })
+    })
     return res.status(204).end()
 })
 
@@ -895,7 +954,8 @@ app.patch("/room/:id", isLoggedIn, async (req, res) => {
     try {
       const updated = await prismaClient.room.update({
         where: { id },
-        data: { slug: parsed.data.slug },
+        // a name someone chose is never replaced by auto-title
+        data: { slug: parsed.data.slug, autoTitle: false },
         select: { id: true, slug: true, shareId: true },
       });
       return res.send(updated);
@@ -932,7 +992,8 @@ app.post("/files/presign", isLoggedIn, presignLimiter, async (req, res) => {
   const existing = await prismaClient.file.findUnique({ where: { hash } });
   if (existing) {
     if (await headObject(hash)) {
-      // these exact bytes are already stored
+      // these exact bytes are already stored; whoever uploaded them may have had no key to describe them with
+      if (existing.altText === null) queueDescribe(hash, userId);
       return res.send({
         exists: true,
         url: publicUrl(hash),
@@ -945,11 +1006,8 @@ app.post("/files/presign", isLoggedIn, presignLimiter, async (req, res) => {
     await prismaClient.file.delete({ where: { hash } }).catch(() => {});
   }
 
-  const used = await prismaClient.file.aggregate({ where: { userId }, _sum: { size: true } });
-  if ((used._sum.size ?? 0) + size > MAX_STORAGE_BYTES_PER_USER) {
-    return res.status(413).send({
-      message: "You have used all the image storage this account gets. Remove some images to add more.",
-    });
+  if ((await storedBytes(userId)) + size > MAX_STORAGE_BYTES_PER_USER) {
+    return res.status(413).send({ message: STORAGE_FULL });
   }
 
   const uploadUrl = await presignPut(tempKey(userId, hash), mimeType, size);
@@ -977,6 +1035,7 @@ app.post("/files/confirm", isLoggedIn, confirmLimiter, async (req, res) => {
 
   const existing = await prismaClient.file.findUnique({ where: { hash } });
   if (existing) {
+    if (existing.altText === null) queueDescribe(hash, userId);
     return res.send({ url: publicUrl(hash), width: existing.width, height: existing.height });
   }
 
@@ -1000,31 +1059,32 @@ app.post("/files/confirm", isLoggedIn, confirmLimiter, async (req, res) => {
     await discard();
     return res.status(422).send({ message: "That upload does not match the image it claimed to be" });
   }
-  const mimeType = sniffImageType(bytes);
-  if (!mimeType) {
-    await discard();
-    return res.status(422).send({ message: "That file is not a PNG, JPEG, WebP or GIF" });
-  }
-
-  // Dimensions from the header; fall back to the client's (worst case: bad layout).
-  const measured = readDimensions(bytes);
-  const actualWidth = measured?.width ?? width;
-  const actualHeight = measured?.height ?? height;
-
-  await putObject(hash, bytes, mimeType);
-
+  // dimensions from the header; else the client's (worst case: bad layout)
+  let stored;
   try {
-    await prismaClient.file.create({
-      data: { hash, mimeType, size: bytes.length, width: actualWidth, height: actualHeight, userId },
-    });
-  } catch (err: any) {
-    // two tabs confirming the same paste at once: the loser of the race finds
-    // the row already written, which is the outcome it wanted anyway
-    if (err?.code !== "P2002") throw err;
+    stored = await storeImage(bytes, userId, { fallback: { width, height } });
+  } catch (err) {
+    if (!(err instanceof ImageRefused)) throw err;
+    await discard();
+    return res.status(err.status).send({ message: err.message });
   }
   await discard();
+  if (stored.created) queueDescribe(hash, userId);
 
-  return res.send({ url: publicUrl(hash), width: actualWidth, height: actualHeight });
+  return res.send({ url: publicUrl(hash), width: stored.width, height: stored.height });
+});
+
+/**
+ * What is known about a stored image: its size, and its description once a
+ * vision model has written one (null until then). A hash already opens the
+ * picture itself (publicUrl), so this shows nothing a caller couldn't see.
+ */
+app.get("/files/:hash", isLoggedIn, fileInfoLimiter, async (req, res) => {
+  const hash = String(req.params.hash);
+  if (!/^[a-f0-9]{64}$/.test(hash)) return res.status(404).send({ message: "No such image" });
+  const file = await prismaClient.file.findUnique({ where: { hash }, select: { width: true, height: true, altText: true } });
+  if (!file) return res.status(404).send({ message: "No such image" });
+  return res.send({ width: file.width, height: file.height, description: file.altText });
 });
 
 // configurable so a second instance can be run alongside the dev one, for
@@ -1066,6 +1126,7 @@ startGuestSweeper();
 startFileSweeper();
 
 const server = app.listen(Number(process.env.PORT) || 3001)
+connectDatabase();
 
 /**
  * On SIGTERM (every deploy): stop accepting connections, let in-flight

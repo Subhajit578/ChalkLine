@@ -106,10 +106,10 @@ function isConnectionError(err: unknown): boolean {
 }
 
 /**
- * Runs a DB call, retrying on connection errors. Neon suspends when idle, and
- * a failed Prisma initialisation leaves the client broken for the life of the
- * process, so we disconnect and reconnect between attempts instead of just
- * retrying the query.
+ * Runs a DB call, retrying on connection errors. Neon suspends when idle.
+ * Disconnecting and reconnecting between attempts is insurance: it was written
+ * for a client a failed initialisation broke for good, which Prisma 6.19 didn't
+ * do in the 2026-12-13 run (see CLAUDE.md).
  */
 async function withDb<T>(operation: () => Promise<T>): Promise<T> {
     let lastError: unknown;
@@ -233,7 +233,8 @@ function releaseRoom(roomId: string, room: Room) {
 }
 
 function leaveRoom(client: Client, roomId: string) {
-    client.rooms.delete(roomId);
+    // a leave_room for a board this socket never joined is no visit
+    if (client.rooms.delete(roomId) && client.userId) recordVisit(Number(roomId), client.userId);
     const room = rooms.get(roomId);
     if (!room) return;
     room.sockets.delete(client.socket);
@@ -241,6 +242,19 @@ function leaveRoom(client: Client, roomId: string) {
     releaseRoom(roomId, room);
     sendPresence(roomId);
     if (wasBusy) sendAiBusy(roomId);
+}
+
+/**
+ * When someone left a board, for "since you were last here". Not waited for:
+ * a failure only means the next visit's note covers a longer stretch.
+ */
+function recordVisit(roomId: number, userId: string) {
+    const seenAt = new Date();
+    withDb(() => prismaClient.boardVisit.upsert({
+        where: { roomId_userId: { roomId, userId } },
+        create: { roomId, userId, seenAt },
+        update: { seenAt },
+    })).catch((err) => console.error("[WS] could not record a visit:", err));
 }
 
 /** Who in a room is waiting on the AI, as user ids: the whole list, like presence. */
@@ -609,13 +623,10 @@ async function handle(client: Client, raw: Buffer) {
             broadcast(roomId, { type: "update_shape", roomId, update });
             // id lets the sender revert its optimistic change
             persist(roomId, socket, seq, { message: "That shape no longer exists", id: update.id }, async () => {
-                const { count } = await withDb(() => prismaClient.shape.updateMany({
-                    // Scoped to room and type, so a member can't edit another
-                    // board's shape or give a shape the wrong geometry.
-                    where: { id: update.id, roomId: Number(roomId), type: update.shapeType },
-                    data: { data: update.data },
-                }));
-                return count > 0;
+                // scoped to room and type like every update, so a member can't edit another
+                // board's shape or give a shape the wrong geometry; it records who and when
+                const changed = await withDb(() => updateShapesBatch(Number(roomId), [update], client.userId!));
+                return changed > 0;
             });
             return;
         }
@@ -628,7 +639,7 @@ async function handle(client: Client, raw: Buffer) {
             broadcast(roomId, { type: "update_shapes", roomId, updates });
             persist(roomId, socket, seq, { message: "Those changes could not be saved" }, async () => {
                 // fewer rows than sent: one was gone or had a different type
-                const changed = await withDb(() => updateShapesBatch(Number(roomId), updates));
+                const changed = await withDb(() => updateShapesBatch(Number(roomId), updates, client.userId!));
                 return changed === updates.length;
             });
             return;

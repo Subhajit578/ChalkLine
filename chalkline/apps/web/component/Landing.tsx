@@ -276,9 +276,10 @@ export function Landing() {
   /** Name a board, then open it, starting a guest session first when nobody is signed in. */
   async function startBoard(e: React.FormEvent) {
     e.preventDefault();
-    const slug = name.trim() || "Untitled board";
+    // no name: the server picks a unique stand-in, and auto-title may name it later
+    const slug = name.trim();
     // checked here so a too-short name does not create a guest account for a board that cannot exist
-    if (slug.length < 3) {
+    if (slug && slug.length < 3) {
       setBoardError("Use at least 3 characters");
       return;
     }
@@ -286,7 +287,7 @@ export function Landing() {
     setBoardError(null);
     try {
       const token = await session();
-      const res = await axios.post(`${API_URL}/room`, { slug }, { headers: { Authorization: `Bearer ${token}` } });
+      const res = await axios.post(`${API_URL}/room`, slug ? { slug } : {}, { headers: { Authorization: `Bearer ${token}` } });
       router.push(`/canvas/${res.data.shareId}`);
     } catch (err) {
       setBoardError(errorMessage(err, "Could not start a board"));

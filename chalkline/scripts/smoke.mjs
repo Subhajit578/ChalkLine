@@ -160,6 +160,18 @@ async function main() {
     r = await api("PATCH", `/room/${roomId}`, { token: A, body: { slug: "a/b?c" } });
     check("room: a rename with URL characters is refused", r.status === 400, show(r));
 
+    // names are unique site-wide, so two people starting unnamed boards at once must not clash
+    const [u1, u2] = await Promise.all([api("POST", "/room", { token: A, body: {} }), api("POST", "/room", { token: B, body: {} })]);
+    check("room: an unnamed board gets a stand-in name", u1.status === 201 && /^Untitled board [0-9a-z]{4}$/.test(u1.data?.slug ?? ""), show(u1));
+    check("room: two unnamed boards never clash", u2.status === 201 && u2.data?.slug !== u1.data?.slug, show(u2));
+    r = await api("GET", `/room/${u1.data?.shareId}`, { token: A });
+    check("room: an unnamed board may be auto-titled", r.data?.room?.autoTitle === true, show(r));
+    r = await api("GET", `/room/${shareId}`, { token: A });
+    check("room: a named board is never auto-titled", r.data?.room?.autoTitle === false, show(r));
+    await api("PATCH", `/room/${u1.data?.roomId}`, { token: A, body: { slug: `named-${randomBytes(3).toString("hex")}` } });
+    r = await api("GET", `/room/${u1.data?.shareId}`, { token: A });
+    check("room: renaming a board stops auto-title", r.data?.room?.autoTitle === false, show(r));
+
     /* ── who may get in ─────────────────────────────────────────────── */
     r = await api("GET", `/shapes/${roomId}`, { token: B });
     check("http: a non-member cannot read a board", r.status === 404, show(r));
@@ -328,6 +340,241 @@ async function main() {
     r = await draw(guestC.data.token);
     check("ai: the eleventh AI request in a minute is turned away", r.status === 429 && /Slow down/.test(r.data?.message), show(r));
 
+    /* ── export: the mock's drawings, read back off the board ───────── */
+    // the browser's own reader and exporters (TypeScript, hence --experimental-strip-types), on what the server laid out
+    const web = (file) => import(new URL(`../apps/web/${file}`, import.meta.url));
+    const [{ diagramOf, layoutOf }, { toMermaid }, { toPlantUml }, { boxOf }] = await Promise.all(
+      ["draw/diagram.ts", "draw/mermaid.ts", "draw/plantuml.ts", "tests/draw/board.ts"].map(web)
+    );
+    const guestD = await api("POST", "/guest");
+    const D = guestD.data.token;
+    tokens.push(D);
+    const roomD = (await api("POST", "/room", { token: D, body: {} })).data;
+    const keyD = (await api("POST", "/ai/keys", { token: D, body: { provider: "mock", label: "Mock", apiKey: MOCK_KEY } })).data?.key;
+    await api("PATCH", `/ai/keys/${keyD?.id}`, { token: D, body: { defaultModel: "mock-large" } });
+    const readBack = async (prompt) => {
+      const drawn = await api("POST", "/ai/draw", { token: D, body: { roomId: String(roomD?.roomId), prompt } });
+      const diagram = diagramOf((drawn.data?.shapes ?? []).map(({ id, type, data }) => ({ ...data, id, type })), boxOf);
+      const names = new Map(diagram.nodes.map((n) => [n.ref, n.name]));
+      const text = { mermaid: toMermaid(diagram).text, plantuml: toPlantUml(diagram).text };
+      return { diagram, layout: layoutOf(diagram).layout, name: (ref) => names.get(ref), ...text, shown: text.mermaid ? `${text.mermaid}\n${text.plantuml}` : show(drawn) };
+    };
+    const pairs = (t) => t.children.flatMap((c) => [`${t.node.name}>${c.node.name}`, ...pairs(c)]);
+
+    let back = await readBack("a login flow");
+    const flowDiagram = back.diagram;
+    check(
+      "export: the mock's flowchart reads back as its steps, its arrows and their Yes and No",
+      back.layout?.kind === "flow" &&
+        back.diagram.links.map((l) => `${back.name(l.from)}>${back.name(l.to)}${l.label ? `:${l.label}` : ""}`).join() ===
+          "Start>Enter password,Enter password>Valid?,Valid?>Signed in:Yes,Valid?>Enter password:No,Signed in>End" &&
+        back.mermaid.includes('-->|"Yes"|') && back.plantuml.includes(" : No"),
+      back.shown
+    );
+    back = await readBack("an org chart");
+    check(
+      "export: the mock's org chart reads back as the same tree, a work breakdown in PlantUML",
+      back.layout?.kind === "org" &&
+        pairs(back.layout.tree).join() === "Ada Park\nCEO>CTO,CTO>Web team,CTO>Data team,Ada Park\nCEO>COO,COO>Operations,Ada Park\nCEO>CFO" &&
+        back.plantuml.startsWith("@startwbs"),
+      back.shown
+    );
+    back = await readBack("a mind map");
+    check(
+      "export: the mock's mind map reads back around its topic, both sides kept",
+      back.layout?.kind === "mind" &&
+        pairs(back.layout.tree).sort().join() ===
+          ["Machine learning>Supervised", "Machine learning>Unsupervised", "Machine learning>Reinforcement", "Machine learning>Tools", "Supervised>Regression",
+            "Supervised>Classification", "Unsupervised>Clustering", "Tools>Python", "Tools>PyTorch"].sort().join() &&
+        back.mermaid.startsWith("mindmap\n") && /^\+\+ /m.test(back.plantuml) && /^-- /m.test(back.plantuml),
+      back.shown
+    );
+    back = await readBack("a checkout sequence");
+    const seqBack = back.layout?.kind === "sequence" ? back.layout.sequence : null;
+    check(
+      "export: the mock's sequence reads back in order, replies dashed and a message to itself",
+      seqBack?.participants.map((p) => p.name).join() === "Shopper,Web app,API,Payments" &&
+        seqBack.messages.map((m) => `${m.from}>${m.to}:${m.label}${m.reply ? "*" : ""}`).join() ===
+          "0>1:Check out,1>2:POST /orders,2>3:Charge card,3>2:Approved*,2>2:Save order,2>1:201 Created*,1>0:Show receipt*" &&
+        back.mermaid.includes("p4-->>p3: Approved") && back.plantuml.includes("p3 -> p3 : Save order"),
+      back.shown
+    );
+
+    /* ── wireframes and sticky notes, read back off the board ───────── */
+    // a fresh guest, so these requests stay clear of the AI limit the checks above lean on
+    const guestE = await api("POST", "/guest");
+    const E = guestE.data.token;
+    tokens.push(E);
+    const roomE = String((await api("POST", "/room", { token: E, body: {} })).data?.roomId);
+    const keyE = (await api("POST", "/ai/keys", { token: E, body: { provider: "mock", label: "Mock", apiKey: MOCK_KEY } })).data?.key;
+    await api("PATCH", `/ai/keys/${keyE?.id}`, { token: E, body: { defaultModel: "mock-large" } });
+    const drawnOn = (res) => {
+      const shapes = (res.data?.shapes ?? []).map(({ id, type, data }) => ({ ...data, id, type }));
+      const diagram = diagramOf(shapes, boxOf);
+      const frames = diagram.nodes.filter((n) => shapes.some((s) => s.id === n.id && s.fill === "none" && !n.parent));
+      const shapeOf = (n) => shapes.find((s) => s.id === n.id);
+      return { res, shapes, diagram, frames, shapeOf, firstLine: (ref) => diagram.nodes.find((n) => n.ref === ref)?.name.split("\n")[0] };
+    };
+    const drawE = async (prompt) => drawnOn(await api("POST", "/ai/draw", { token: E, body: { roomId: roomE, prompt } }));
+    let w = await drawE("a wireframe of a login screen and a home screen");
+    check(
+      "wireframe: two phone screens, every part inside its screen, an arrow each way between them with its words",
+      w.res.status === 200 && w.frames.length === 2 && w.frames.every((f) => w.shapeOf(f).width === 360) &&
+        w.diagram.nodes.every((n) => w.frames.includes(n) || n.parent) &&
+        w.diagram.links.map((l) => `${w.firstLine(l.from)}>${w.firstLine(l.to)}:${l.label}`).join() === "Log in>Home:Sign in,Home>Log in:Sign out" &&
+        w.shapes.some((s) => s.label === "Sign in" && s.fill === "solid" && s.color === "blue"),
+      show(w.res)
+    );
+    w = await drawE("a dashboard for a web shop");
+    check(
+      "wireframe: a desktop dashboard is one 960-wide screen, its parts all inside it, nothing in it read as an arrow",
+      w.res.status === 200 && w.frames.length === 1 && w.shapeOf(w.frames[0]).width === 960 && w.diagram.nodes.every((n) => w.frames.includes(n) || n.parent) &&
+        w.diagram.links.length === 0 && w.diagram.loose.length === 0,
+      show(w.res)
+    );
+    w = await drawE("brainstorm launch risks");
+    const tinted = w.diagram.nodes.filter((n) => w.shapeOf(n)?.fill === "solid");
+    check(
+      "brainstorm: notes in three themed frames, each tinted in its frame's colour, yellow mapped to amber, named as notes",
+      w.res.status === 200 && w.res.data?.diagram === "sticky_notes" && w.frames.map((f) => w.shapeOf(f).color).join() === "blue,green,amber" && tinted.length === 7 &&
+        tinted.every((n) => n.parent && w.shapeOf(n).color === w.shapeOf(w.diagram.nodes.find((f) => f.ref === n.parent)).color),
+      show(w.res)
+    );
+    const flowBoard = (await web("draw/digest.ts")).digestOf(flowDiagram);
+    const brainstorm = (token, body) => api("POST", "/ai/brainstorm", { token, body: { roomId: roomE, prompt: "risks", board: flowBoard, ...body } });
+    w = drawnOn(await brainstorm(E));
+    check(
+      "brainstorm: the button's request reads the board, a note on each box, under the topic",
+      w.res.status === 200 && w.shapes.some((s) => s.type === "text" && s.text === "risks") &&
+        ["Start", "Enter password", "Valid?", "Signed in", "End"].every((n) => w.shapes.some((s) => s.label === `What if ${n} fails?`)),
+      show(w.res)
+    );
+    w = drawnOn(await brainstorm(E, { prompt: "" }));
+    const notOn = await brainstorm(B);
+    const noBoard = await brainstorm(E, { board: undefined });
+    check(
+      "brainstorm: no topic means the board itself; not on the board is a 404, no board a 400",
+      w.res.status === 200 && !w.shapes.some((s) => s.type === "text") && notOn.status === 404 && noBoard.status === 400,
+      show([w.res.status, notOn.status, noBoard.status])
+    );
+
+    /* ── Ask: your chat about a board is yours alone ────────────────── */
+    const { digestOf } = await web("draw/digest.ts");
+    const board = digestOf(flowDiagram);
+    const roomIdD = String(roomD?.roomId);
+    const askD = (body) => api("POST", "/ai/ask", { token: D, body: { roomId: roomIdD, question: "What's on this board?", board, ...body } });
+    const chatOf = (token) => api("GET", `/ai/chat/${roomIdD}`, { token });
+    // NDJSON: a line per piece of the answer, then done
+    const linesOf = (res) => String(typeof res.data === "string" ? res.data : JSON.stringify(res.data)).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const textOf = (res) => linesOf(res).map((l) => l.text ?? "").join("");
+    r = await askD();
+    const streamed = linesOf(r);
+    const answered = textOf(r);
+    check(
+      "ask: the answer streams in pieces, from the board the browser read, then says it's done",
+      r.status === 200 && streamed.filter((l) => l.text).length > 1 && streamed.at(-1)?.done === true &&
+        /^This board has 5 boxes:/.test(answered) && ["Start", "Enter password", "Valid?", "Signed in", "End"].every((n) => answered.includes(n)),
+      show(r)
+    );
+    r = await chatOf(D);
+    check(
+      "ask: the question and its answer are kept, in order",
+      r.status === 200 && r.data?.messages?.map((m) => m.role).join() === "user,assistant" && r.data.messages[0].text === "What's on this board?",
+      show(r)
+    );
+    await api("POST", `/room/${roomD?.shareId}/join`, { token: B });
+    r = await chatOf(B);
+    check("ask: another member of the board sees none of it", r.status === 200 && r.data?.messages?.length === 0, show(r));
+    r = await chatOf(guestC.data.token);
+    check("ask: someone not on the board can't read a chat there", r.status === 404, show(r));
+    const cleared = await api("DELETE", `/ai/chat/${roomIdD}`, { token: B });
+    r = await chatOf(D);
+    check("ask: clearing your chat leaves everyone else's", cleared.status === 204 && r.data?.messages?.length === 2, show([cleared.status, r.data]));
+    r = await askD({ question: "x".repeat(1001) });
+    check("ask: a question over 1000 characters is refused", r.status === 400, show(r));
+    r = await askD({ board: { ...board, words: Array.from({ length: 100 }, () => ({ text: "x".repeat(300) })) } });
+    check("ask: a board past the size limit is refused", r.status === 400 && /too big/.test(r.data?.message), show(r));
+    const stopper = new AbortController();
+    const stopped = await fetch(`${API}/ai/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${D}` },
+      body: JSON.stringify({ roomId: roomIdD, question: "Stop me partway", board }),
+      signal: stopper.signal,
+    });
+    const reading = stopped.body.getReader();
+    await reading.read();
+    stopper.abort();
+    await reading.read().catch(() => {});
+    let kept = null;
+    // the server keeps it once it sees the tab go
+    for (let i = 0; i < 20 && !kept; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const mine = (await chatOf(D)).data?.messages ?? [];
+      if (mine.at(-2)?.text === "Stop me partway") kept = mine.at(-1);
+    }
+    check(
+      "ask: an answer stopped partway keeps what arrived, marked as stopped",
+      stopped.status === 200 && /^This\b.* \(stopped\)$/.test(kept?.text ?? "") && kept.text.length < answered.length,
+      show(kept)
+    );
+    // Critique: what checking the board finds reaches the model, which the mock repeats
+    const refOf = (name) => board.nodes.find((n) => n.name === name)?.ref;
+    const flawed = { ...board, links: board.links.filter((l) => l.label !== "No"), loose: [{ from: refOf("Signed in"), directed: true }] };
+    r = await askD({ question: "Critique this board", board: flawed, kind: "critique" });
+    check(
+      "critique: checking the board finds the arrow to nothing and the decision with one way out",
+      r.status === 200 &&
+        textOf(r).includes(`- An arrow from ${refOf("Signed in")} points at nothing.`) &&
+        textOf(r).includes(`- Decision ${refOf("Valid?")} has only one way out.`),
+      show(textOf(r))
+    );
+    r = await askD({ question: "Summarise this board", kind: "summary" });
+    check("summary: the summary comes from the board", r.status === 200 && textOf(r) === "This board shows Start, Enter password, Valid?, Signed in, End.", show(r));
+    await api("DELETE", `/ai/chat/${roomIdD}`, { token: D });
+    r = await chatOf(D);
+    check("ask: clearing your own chat empties it", r.status === 200 && r.data?.messages?.length === 0, show(r));
+
+    /* ── auto-title ─────────────────────────────────────────────────── */
+    // A, whose mock key draws, has AI requests to spare; D has used its ten this minute
+    const unnamed = async () => (await api("POST", "/room", { token: A, body: {} })).data;
+    const [t1, t2] = [await unnamed(), await unnamed()];
+    const title = (token, room) => api("POST", "/ai/title", { token, body: { roomId: String(room?.roomId), board } });
+    await api("POST", `/room/${t1?.shareId}/join`, { token: B });
+    r = await title(B, t1);
+    check("title: only the board's owner can have it named", r.status === 403, show(r));
+    r = await title(A, t1);
+    const named = r.data?.slug;
+    check("title: an unnamed board is named from what's on it", r.status === 200 && /^Mock board( [2-5])?$/.test(named ?? "") && r.data?.previous === t1?.slug, show(r));
+    r = await title(A, t2);
+    check("title: a name already taken gets a number", r.status === 200 && /^Mock board [2-5]$/.test(r.data?.slug ?? "") && r.data?.slug !== named, show(r));
+    r = await title(A, t1);
+    check("title: a board is named once", r.status === 409, show(r));
+    const undone = await api("PATCH", `/room/${t1?.roomId}`, { token: A, body: { slug: t1?.slug } });
+    r = await title(A, t1);
+    check("title: undo puts the stand-in back, and it stays", undone.status === 200 && undone.data?.slug === t1?.slug && r.status === 409, show(r));
+
+    /* ── fix spelling and translate ─────────────────────────────────── */
+    // the registered account hasn't asked the AI anything yet
+    const R = registered?.token;
+    const keyR = (await api("POST", "/ai/keys", { token: R, body: { provider: "mock", label: "Mock", apiKey: MOCK_KEY } })).data?.key;
+    await api("PATCH", `/ai/keys/${keyR?.id}`, { token: R, body: { defaultModel: "mock-large" } });
+    const roomR = String((await api("POST", "/room", { token: R, body: {} })).data?.roomId);
+    const words = (body) => api("POST", "/ai/words", { token: R, body: { roomId: roomR, mode: "spelling", items: [{ id: "a", text: "teh cart" }], ...body } });
+    r = await words({ mode: "translate" });
+    check("words: translating needs a language", r.status === 400 && /language/.test(r.data?.message), show(r));
+    r = await words({ items: Array.from({ length: 301 }, (_, i) => ({ id: `s${i}`, text: "word" })) });
+    check("words: at most 300 shapes at once", r.status === 400, show(r));
+    r = await words({ items: [{ id: "a", text: "teh cart" }, { id: "b", text: "fine" }, { id: "c", text: "We recieve it" }] });
+    check(
+      "words: the slips come back fixed, for the ids sent and only those",
+      r.status === 200 && JSON.stringify(r.data?.changes) === JSON.stringify([{ id: "a", text: "the cart" }, { id: "c", text: "We receive it" }]) && r.data?.skipped === 0,
+      show(r)
+    );
+    r = await words({ mode: "translate", language: "Spanish", items: [{ id: "x1", text: "Cart" }, { id: "x2", text: "Pay" }] });
+    check("words: translating changes every item", r.status === 200 && r.data?.changes?.map((c) => `${c.id}=${c.text}`).join() === "x1=[Spanish] Cart,x2=[Spanish] Pay", show(r));
+    r = await api("POST", "/ai/words", { token: B, body: { roomId: roomR, mode: "spelling", items: [{ id: "a", text: "teh" }] } });
+    check("words: someone not on the board gets a 404", r.status === 404, show(r));
+
     /* ── "asking the AI" badge ──────────────────────────────────────── */
     const busyCount = (n) => (m) => m.type === "ai_busy" && m.userIds?.length === n;
     const a2 = sock();
@@ -347,6 +594,68 @@ async function main() {
     a2.close();
     check("ai-busy: a tab closing mid-generation clears it", (await b.next(busyCount(0))) !== null);
     b2.close();
+
+    /* ── what changed since your last visit ─────────────────────────── */
+    const idOf = (token) => JSON.parse(Buffer.from(token.split(".")[1], "base64url")).userId;
+    // the visit is written as the socket leaves, without waiting
+    const visited = async (token, room) => {
+      for (let i = 0; i < 20; i++) {
+        if ((await api("GET", `/changes/${room}`, { token })).data?.since) return true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      return false;
+    };
+    const visitBoard = (await api("POST", "/room", { token: A, body: {} })).data;
+    const visitRoom = String(visitBoard?.roomId);
+    await api("POST", `/room/${visitBoard?.shareId}/join`, { token: B });
+    r = await api("GET", `/changes/${visitRoom}`, { token: B });
+    check("changes: a first visit shows nothing", r.status === 200 && r.data?.since === null && r.data.added.length === 0 && r.data.changed.length === 0, show(r));
+    const va = sock();
+    await va.authed(A);
+    va.send({ type: "join_room", roomId: visitRoom });
+    await va.next(is("joined"));
+    const tag = randomBytes(3).toString("hex");
+    const visitIds = [1, 2, 3, 4].map((n) => `changed-${tag}-${n}`);
+    let vseq = 0;
+    const acked = async (message) => {
+      va.send({ ...message, roomId: visitRoom, seq: ++vseq });
+      return (await va.next((m) => m.type === "ack" && m.seq === vseq)) !== null;
+    };
+    for (const id of visitIds.slice(0, 3)) await acked({ type: "shape", id, shape: rect });
+    // B looks in and leaves; then A leaves and comes back
+    const vb = sock();
+    await vb.authed(B);
+    vb.send({ type: "join_room", roomId: visitRoom });
+    await vb.next(is("joined"));
+    vb.close();
+    check("changes: leaving a board records the visit", await visited(B, visitRoom));
+    va.send({ type: "leave_room", roomId: visitRoom });
+    const aVisited = await visited(A, visitRoom);
+    va.send({ type: "join_room", roomId: visitRoom });
+    await va.next(is("joined"));
+    const movedTo = (x) => ({ ...rect.data, x });
+    const wrote =
+      (await acked({ type: "shape", id: visitIds[3], shape: rect })) &&
+      (await acked({ type: "update_shape", update: { id: visitIds[0], shapeType: "rect", data: movedTo(50) } })) &&
+      (await acked({ type: "update_shapes", updates: visitIds.slice(1, 3).map((id) => ({ id, shapeType: "rect", data: movedTo(60) })) }));
+    r = await api("GET", `/changes/${visitRoom}`, { token: B });
+    const allByA = (list) => list.every((c) => c.by === idOf(A));
+    check(
+      "changes: back on the board, B sees what A added and changed",
+      wrote &&
+        r.status === 200 &&
+        r.data.added.map((c) => c.id).join() === visitIds[3] &&
+        r.data.changed.map((c) => c.id).sort().join() === visitIds.slice(0, 3).sort().join() &&
+        allByA([...r.data.added, ...r.data.changed]) &&
+        typeof r.data.names?.[idOf(A)] === "string" &&
+        r.data.more === false,
+      show(r)
+    );
+    r = await api("GET", `/changes/${visitRoom}`, { token: A });
+    check("changes: your own work is left out", aVisited && r.status === 200 && r.data.added.length === 0 && r.data.changed.length === 0, show(r));
+    r = await api("GET", `/changes/${visitRoom}`, { token: guestC.data.token });
+    check("changes: someone not on the board gets a 404", r.status === 404, show(r));
+    va.close();
 
     /* ── AI key vault ───────────────────────────────────────────────── */
     const C = guestC.data.token;
@@ -456,6 +765,259 @@ async function main() {
       await put(r.data.uploadUrl, html);
       r = await api("POST", "/files/confirm", { token: B, body: { hash: htmlHash, width: 1, height: 1 } });
       check("upload: a file that is not an image is refused", r.status === 422, show(r));
+
+      /* ── image descriptions ───────────────────────────────────────── */
+      const info = (token, h) => api("GET", `/files/${h}`, { token });
+      // described in the background, so give it a few seconds
+      const described = async (token, h) => {
+        for (let i = 0; i < 40; i++) {
+          const res = await info(token, h);
+          if (res.data?.description) return res;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        return info(token, h);
+      };
+      r = await described(A, hash);
+      check("describe: an upload by someone with a key is described in the background", r.status === 200 && r.data?.description === "A test picture, 1 by 1 pixels.", show(r));
+      // B has no key: their upload stays undescribed, until someone with a key adds the same picture
+      const plain = Buffer.concat([png.subarray(0, png.length - 8), randomBytes(8)]);
+      const plainHash = createHash("sha256").update(plain).digest("hex");
+      r = await api("POST", "/files/presign", { token: B, body: { hash: plainHash, ...meta, size: plain.length } });
+      await put(r.data.uploadUrl, plain);
+      await api("POST", "/files/confirm", { token: B, body: { hash: plainHash, width: 1, height: 1 } });
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      r = await info(B, plainHash);
+      check("describe: an upload by someone without a key isn't described", r.status === 200 && r.data?.description === null && r.data?.width === 1, show(r));
+      r = await api("POST", "/files/presign", { token: A, body: { hash: plainHash, ...meta, size: plain.length } });
+      const again = await described(A, plainHash);
+      check("describe: someone with a key adding the same picture gets it described", r.data?.exists === true && again.data?.description === "A test picture, 1 by 1 pixels.", show(again));
+      const unknown = await info(A, createHash("sha256").update(randomBytes(16)).digest("hex"));
+      const malformed = await info(A, "not-a-hash");
+      const anonymous = await api("GET", `/files/${hash}`);
+      check("describe: an unknown or malformed hash is a 404, no login a 401", unknown.status === 404 && malformed.status === 404 && anonymous.status === 401, show([unknown.status, malformed.status, anonymous.status]));
+
+      // reading a board: an arrow to an image is read as one, and the image is described as it's read
+      const fresh = Buffer.concat([png.subarray(0, png.length - 8), randomBytes(8)]);
+      const freshHash = createHash("sha256").update(fresh).digest("hex");
+      r = await api("POST", "/files/presign", { token: B, body: { hash: freshHash, ...meta, size: fresh.length } });
+      await put(r.data.uploadUrl, fresh);
+      await api("POST", "/files/confirm", { token: B, body: { hash: freshHash, width: 1, height: 1 } });
+      const guestF = await api("POST", "/guest");
+      const F = guestF.data.token;
+      tokens.push(F);
+      const roomF = String((await api("POST", "/room", { token: F, body: {} })).data?.roomId);
+      const keyF = (await api("POST", "/ai/keys", { token: F, body: { provider: "mock", label: "Mock", apiKey: MOCK_KEY } })).data?.key;
+      await api("PATCH", `/ai/keys/${keyF?.id}`, { token: F, body: { defaultModel: "mock-large" } });
+      const pictured = (await web("draw/digest.ts")).digestOf(
+        diagramOf(
+          [
+            { type: "rect", id: "phone", x: 0, y: 0, width: 100, height: 40, color: "ink", label: "Phone" },
+            { type: "image", id: "pic", x: 300, y: 0, width: 100, height: 60, hash: freshHash, color: "ink" },
+            { type: "arrow", id: "see", color: "ink", points: [{ x: 106, y: 20 }, { x: 294, y: 20 }] },
+          ],
+          boxOf,
+        ),
+      );
+      r = await api("POST", "/ai/ask", { token: F, body: { roomId: roomF, question: "What's on this board?", board: pictured } });
+      const seen = await info(F, freshHash);
+      check(
+        "describe: an arrow to an image reads as one, and Ask describes the image as it reads the board",
+        pictured.links.length === 1 && pictured.nodes[1]?.shape === "image" && r.status === 200 &&
+          textOf(r) === "This board has 1 box: Phone. Images: A test picture, 1 by 1 pixels." && seen.data?.description === "A test picture, 1 by 1 pixels.",
+        show([pictured.links, textOf(r), seen.data])
+      );
+
+      /* ── making an image ──────────────────────────────────────────── */
+      const asked = `a blue kite ${randomBytes(4).toString("hex")}`;
+      const makeImage = (token, room = roomF) => api("POST", "/ai/image", { token, body: { roomId: room, prompt: asked } });
+      r = await makeImage(F);
+      check("image: with no Images model chosen, the answer says how to get one", r.status === 400 && /Images model/.test(r.data?.message), show(r));
+      await api("PATCH", `/ai/keys/${keyF?.id}`, { token: F, body: { imageModel: "mock-image" } });
+      const notOnF = await makeImage(B);
+      r = await makeImage(F);
+      const made = r.data?.shapes?.[0];
+      const kept = made ? await info(F, made.data.hash) : null;
+      check(
+        "image: the mock's image is stored with what was asked for as its description, and lands 480 wide as a generation",
+        r.status === 200 && r.data?.diagram === "image" && r.data?.shapes?.length === 1 && made?.type === "image" &&
+          made.data.width === 480 && made.data.height === 480 && typeof r.data?.ticket === "string" &&
+          kept?.data?.description === asked && kept?.data?.width === 512,
+        show([r, kept?.data])
+      );
+      check("image: someone not on the board gets a 404", notOnF.status === 404, show(notOnF));
+      if (made) {
+        const f = sock();
+        await f.authed(F);
+        f.send({ type: "join_room", roomId: roomF });
+        await f.next(is("joined"));
+        f.send({ type: "shape", roomId: roomF, id: made.id, shape: { type: "image", data: { ...made.data, x: 640, y: -120 } }, ticket: r.data.ticket, seq: 1 });
+        await f.next((m) => m.type === "ack" && m.seq === 1);
+        const listF = (await api("GET", `/people/${roomF}`, { token: F })).data?.people ?? [];
+        check("image: placed with its ticket, it's credited to ChalkLine AI", listF.find((p) => p.username === "ChalkLine AI")?.shapes === 1, show(listF));
+        // "kite <hex>": words nobody wrote on the board, only in the picture's description
+        const pictureFound = await api("POST", "/search", { token: F, body: { q: asked.slice(7) } });
+        check(
+          "search: a picture is found by the words of its description",
+          pictureFound.status === 200 && pictureFound.data.results.some((row) => String(row.roomId) === roomF && row.shapeIds.join() === made.id),
+          show(pictureFound)
+        );
+      }
+    }
+
+    /* ── annotating an image ────────────────────────────────────────── */
+    // no storage needed: the browser sends its own copy of the picture. E, as a new guest would put a third run in an hour past /guest's limit
+    const pictureBox = { x: 1000, y: 400, width: 300, height: 200 };
+    const annotate = (token, image = png.toString("base64")) => api("POST", "/ai/annotate", { token, body: { roomId: roomE, prompt: "", image, box: pictureBox } });
+    r = await annotate(E);
+    const callouts = (r.data?.shapes ?? []).map(({ id, type, data }) => ({ ...data, id, type }));
+    const onPicture = (p) => p.x >= pictureBox.x - 12 && p.x <= pictureBox.x + pictureBox.width + 12 && p.y >= pictureBox.y - 12 && p.y <= pictureBox.y + pictureBox.height + 12;
+    check(
+      "annotate: the mock's three labels land in red beside the image sent, each arrow ending on it",
+      r.status === 200 && r.data?.diagram === "annotations" && r.data?.anchored === true && typeof r.data?.ticket === "string" &&
+        callouts.filter((s) => s.type === "rect").length === 3 && callouts.every((s) => s.color === "red") &&
+        callouts.filter((s) => s.type === "rect").every((s) => s.x + s.width <= pictureBox.x || s.x >= pictureBox.x + pictureBox.width) &&
+        callouts.filter((s) => s.type === "arrow").every((s) => onPicture(s.points.at(-1))),
+      show(r)
+    );
+    const labelled = diagramOf([{ type: "image", id: "pic", ...pictureBox, hash: "ab".repeat(32), color: "ink" }, ...callouts], boxOf);
+    const pictureRef = labelled.nodes.find((n) => n.shape === "image")?.ref;
+    check(
+      "annotate: read back, each label has an arrow to the image",
+      labelled.links.length === 3 && labelled.links.every((l) => l.directed && l.to === pictureRef && labelled.nodes.find((n) => n.ref === l.from)?.shape === "box"),
+      show(labelled.links)
+    );
+    const notOnE = await annotate(B);
+    const tooBig = await annotate(E, "A".repeat(3_200_000));
+    check("annotate: someone not on the board gets a 404, a body over 3 MB a 413", notOnE.status === 404 && tooBig.status === 413, show([notOnE.status, tooBig.status]));
+
+    /* ── search across boards ───────────────────────────────────────── */
+    {
+      // D owns a new board, B joins it by its link, E never does (no new guests: /guest allows 20 an hour).
+      // D holds a mock key, so D's searches also go by meaning; B holds none, so B's go by words alone
+      const word = `q${randomBytes(4).toString("hex")}`;
+      const newWord = `n${randomBytes(4).toString("hex")}`;
+      const board = (await api("POST", "/room", { token: D, body: { slug: `search-${word}` } })).data;
+      const searchRoom = String(board?.roomId);
+      const search = (token, q) => api("POST", "/search", { token, body: { q } });
+      const found = (res) => (res.data?.results ?? []).find((row) => row.roomId === board?.roomId);
+      const sd = sock();
+      await sd.authed(D);
+      sd.send({ type: "join_room", roomId: searchRoom });
+      await sd.next(is("joined"));
+      let sseq = 0;
+      const stored = async (message) => {
+        sd.send({ ...message, roomId: searchRoom, seq: ++sseq });
+        return (await sd.next((m) => m.type === "ack" && m.seq === sseq)) !== null;
+      };
+      const ids = { box: `find-${word}-box`, note: `find-${word}-note`, far: `find-${word}-far` };
+      const boxData = (label) => ({ x: 0, y: 0, width: 220, height: 80, color: "ink", label });
+      const words = (x, y, text) => ({ type: "text", data: { x, y, text, fontSize: 20, fontFamily: "sans-serif", color: "ink" } });
+      const drew =
+        (await stored({ type: "shape", id: ids.box, shape: { type: "rect", data: boxData(`Rate limiting ${word}`) } })) &&
+        (await stored({ type: "shape", id: ids.note, shape: words(240, 20, "Token bucket, 100 requests a minute") })) &&
+        (await stored({ type: "shape", id: ids.far, shape: words(5000, 3000, "Zebra migration plan") }));
+      await api("POST", `/room/${board?.shareId}/join`, { token: B });
+
+      r = await search(D, word);
+      let hit = found(r);
+      check(
+        "search: the owner finds a board by a word on it, the word marked and its shapes named",
+        drew && r.status === 200 && r.data.results.length === 1 && hit?.shareId === board.shareId && hit.slug === `search-${word}` && hit.owned === true &&
+          hit.more === 0 && r.data.unread === 0 && hit.snippet.some((part) => part.hit && part.text === word) &&
+          hit.shapeIds.join() === [ids.box, ids.note].join(),
+        show(r)
+      );
+      check("search: with a key that embeds, a word on the board is matched by meaning as well", hit?.by === "both" && r.data?.meaning?.state === "on", show(r));
+      const repeated = await search(D, word);
+      check("search: the same search again gives the same rows in the same order", JSON.stringify(repeated.data?.results) === JSON.stringify(r.data?.results), show(repeated));
+      r = await search(D, "throttling");
+      hit = found(r);
+      check(
+        "search: by meaning, a board is found with none of the words searched on it",
+        r.status === 200 && hit?.by === "meaning" && hit.shapeIds.join() === [ids.box, ids.note].join() && !hit.snippet.some((part) => part.hit) && r.data.meaning.state === "on",
+        show(r)
+      );
+      r = await search(D, "xyzzy plugh");
+      check("search: nonsense finds nothing, by words or by meaning", r.status === 200 && r.data.results.length === 0 && r.data.meaning.state === "on", show(r));
+      r = await search(B, word);
+      hit = found(r);
+      check(
+        "search: someone who joined the board finds it too, as someone else's; with no key, by words alone",
+        r.status === 200 && hit?.owned === false && typeof hit.owner === "string" && hit.by === "words" && r.data.meaning.state === "off",
+        show(r)
+      );
+      r = await search(E, word);
+      const strangerByMeaning = await search(E, "throttling");
+      check(
+        "search: someone not on the board finds nothing of it, by words or by meaning",
+        r.status === 200 && r.data.results.length === 0 && strangerByMeaning.data?.meaning?.state === "on" && strangerByMeaning.data.results.length === 0,
+        show([r.data, strangerByMeaning.data])
+      );
+      r = await search(B, "zebra");
+      hit = found(r);
+      check("search: a far-off note is a piece of its own", hit?.shapeIds.join() === ids.far && hit.snippet.some((part) => part.hit && part.text === "Zebra"), show(r));
+      const begins = await search(B, "limit");
+      const middle = await search(B, "imiting");
+      const both = await search(B, `bucket ${word}`);
+      const apart = await search(B, `zebra ${word}`);
+      check(
+        "search: a word is matched from its beginning, and every word must be in the same piece",
+        found(begins) !== undefined && middle.status === 200 && found(middle) === undefined && found(both) !== undefined && found(apart) === undefined,
+        show([begins.data, middle.data, apart.data])
+      );
+
+      const edited = await stored({ type: "update_shape", update: { id: ids.box, shapeType: "rect", data: boxData(`Quota policy ${newWord}`) } });
+      const byNew = await search(D, newWord);
+      const byOld = await search(B, word);
+      const oldMeaning = await search(D, "throttling");
+      check(
+        "search: an edited label is found by its new words and no longer by its old, by words or by meaning",
+        edited && found(byNew)?.by === "both" && found(byOld) === undefined && oldMeaning.status === 200 && found(oldMeaning) === undefined,
+        show([byNew.data, byOld.data, oldMeaning.data])
+      );
+      // the mock turns away a question with ⚠ in it, as a busy provider would
+      r = await search(D, `${newWord} ⚠`);
+      check(
+        "search: when searching by meaning fails, word matches still answer, with the provider's sentence",
+        r.status === 200 && found(r)?.by === "words" && r.data.meaning.state === "failed" && /rate limiting this key/.test(r.data.meaning.message),
+        show(r)
+      );
+      const erased = await stored({ type: "delete_shape", id: ids.far });
+      r = await search(D, "zebra");
+      check("search: a deleted shape's words are no longer found", erased && r.status === 200 && found(r) === undefined, show(r));
+
+      const refused = await Promise.all([
+        search(D, ""),
+        search(D, "x".repeat(201)),
+        api("POST", "/search", { token: D, body: { q: newWord, roomId: searchRoom } }),
+        api("POST", "/search", { token: D, body: {} }),
+      ]);
+      const anonymous = await api("POST", "/search", { body: { q: newWord } });
+      check(
+        "search: an empty or overlong search, or one naming a board, is a 400 with a sentence; no login a 401",
+        refused.every((res) => res.status === 400 && typeof res.data?.message === "string") && anonymous.status === 401,
+        show([...refused.map((res) => [res.status, res.data?.message]), anonymous.status])
+      );
+
+      const keys = (row) => Object.keys(row ?? {}).sort().join();
+      const mine = (await api("GET", "/rooms", { token: D })).data;
+      const theirs = (await api("GET", "/rooms", { token: B })).data;
+      check(
+        "rooms: the list answers the fields it always did",
+        keys(mine?.rooms?.find((room) => room.id === board?.roomId)) === "createdAt,id,owned,shareId,slug" &&
+          keys(theirs?.joined?.find((room) => room.id === board?.roomId)) === "createdAt,id,joinedAt,owned,owner,ownerAvatar,shareId,slug",
+        show([mine?.rooms?.[0], theirs?.joined?.[0]])
+      );
+
+      sd.close();
+      r = await api("DELETE", `/room/${searchRoom}`, { token: D });
+      const afterOwner = await search(D, newWord);
+      const afterMember = await search(B, newWord);
+      check(
+        "search: a deleted board is found by nobody",
+        r.status === 204 && afterOwner.status === 200 && afterOwner.data.results.length === 0 && afterMember.status === 200 && afterMember.data.results.length === 0,
+        show([r.status, afterOwner.data, afterMember.data])
+      );
     }
 
     /* ── deleting a room that has a member ──────────────────────────── */

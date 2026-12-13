@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-stream","object":"chat.completion.chunk","created":1765500000,"model":"gpt-5","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-stream","object":"chat.completion.chunk","created":1765500000,"model":"gpt-5","choices":[{"index":0,"delta":{"content":"The flow starts at "},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-stream","object":"chat.completion.chunk","created":1765500000,"model":"gpt-5","choices":[{"index":0,"delta":{"content":"Start, then asks for a password. Café 🙂"},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-stream","object":"chat.completion.chunk","created":1765500000,"model":"gpt-5","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: {"id":"chatcmpl-stream","object":"chat.completion.chunk","created":1765500000,"model":"gpt-5","choices":[],"usage":{"prompt_tokens":25,"completion_tokens":15,"total_tokens":40}}
+
+data: [DONE]
+

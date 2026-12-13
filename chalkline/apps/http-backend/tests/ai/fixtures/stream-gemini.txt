@@ -1,0 +1,4 @@
+data: {"candidates": [{"content": {"parts": [{"text": "The flow starts at "}],"role": "model"},"index": 0}],"usageMetadata": {"promptTokenCount": 25,"totalTokenCount": 25},"modelVersion": "gemini-2.5-flash"}
+
+data: {"candidates": [{"content": {"parts": [{"text": "Start, then asks for a password. Café 🙂"}],"role": "model"},"finishReason": "STOP","index": 0}],"usageMetadata": {"promptTokenCount": 25,"candidatesTokenCount": 15,"totalTokenCount": 40},"modelVersion": "gemini-2.5-flash"}
+

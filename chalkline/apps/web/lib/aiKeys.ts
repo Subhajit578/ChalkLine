@@ -10,6 +10,7 @@ export type AiKey = {
   masked: string;
   baseUrl: string | null;
   defaultModel: string | null;
+  imageModel: string | null;
   isDefault: boolean;
   createdAt: string;
   lastUsedAt: string | null;
@@ -33,7 +34,7 @@ export async function saveAiKey(body: { provider: string; label: string; apiKey:
   return (await axios.post(`${API_URL}/ai/keys`, body, auth())).data as { key: AiKey } & KeyModels;
 }
 
-export async function updateAiKey(id: string, body: { label?: string; defaultModel?: string | null; isDefault?: true }) {
+export async function updateAiKey(id: string, body: { label?: string; defaultModel?: string | null; imageModel?: string | null; isDefault?: true }) {
   return (await axios.patch(`${API_URL}/ai/keys/${id}`, body, auth())).data.key as AiKey;
 }
 
@@ -41,8 +42,8 @@ export async function deleteAiKey(id: string) {
   await axios.delete(`${API_URL}/ai/keys/${id}`, auth());
 }
 
-/** cannotDraw: models the capability check found can't call tools. */
-export type KeyModels = { models: string[]; cannotDraw: string[] };
+/** models: those that chat; imageModels: those that make images; cannotDraw: models the capability check found can't call tools. */
+export type KeyModels = { models: string[]; imageModels: string[]; cannotDraw: string[] };
 
 export async function listKeyModels(id: string): Promise<KeyModels> {
   return (await axios.get(`${API_URL}/ai/keys/${id}/models`, auth())).data;

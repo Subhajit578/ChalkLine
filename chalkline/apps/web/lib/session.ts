@@ -94,16 +94,19 @@ export function installSessionGuard() {
       const status = error?.response?.status;
       const sentCredentials = Boolean(error?.config?.headers?.Authorization);
 
-      if (status === 401 && sentCredentials) {
-        clearToken();
-        // a full navigation rather than a router push: this can fire from
-        // anywhere, including code with no router to hand, and the session is
-        // gone so there is no state worth preserving
-        if (!window.location.pathname.startsWith("/signin")) {
-          window.location.href = "/signin";
-        }
-      }
+      if (status === 401 && sentCredentials) endSession();
       return Promise.reject(error);
     }
   );
+}
+
+/** The token was refused: forget it and go to sign-in. Also for requests axios can't make (streams). */
+export function endSession() {
+  clearToken();
+  // a full navigation rather than a router push: this can fire from
+  // anywhere, including code with no router to hand, and the session is
+  // gone so there is no state worth preserving
+  if (!window.location.pathname.startsWith("/signin")) {
+    window.location.href = "/signin";
+  }
 }

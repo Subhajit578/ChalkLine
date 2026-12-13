@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { follow, followersOf } from "../../draw/follow.ts";
 import { graphOf } from "../../draw/graph.ts";
 import type { Shape } from "../../draw/Game";
-import { arrow, boxOf, line, rect, sequence, text } from "./board.ts";
+import { arrow, boxOf, image, line, rect, sequence, text } from "./board.ts";
 
 const near = (v: number) => Math.round(v * 1000) / 1000;
 /** Each shape as its points, or a text as its corner, to the thousandth. */
@@ -23,6 +23,12 @@ test("one end follows its box and the other stays: a level arrow turns at right 
   // corner to corner, 6px clear of each
   const slanted = [p, q, arrow("d", [106, 66], [294, 194])];
   assert.deepEqual(moved(slanted, ["q"], [rect("q", 400, 200, 100, 60)]), [["d", [106, 66], [394, 194]]]);
+});
+
+test("an image brings the arrows on it: moved, the end keeps its spot; resized, it keeps its place on the edge", () => {
+  const board = [image("pic", 0, 0, 100, 60), rect("q", 300, 0, 100, 60), arrow("a", [106, 30], [294, 30])];
+  assert.deepEqual(moved(board, ["pic"], [image("pic", 0, 100, 100, 60)]), [["a", [106, 130], [200, 130], [200, 30], [294, 30]]]);
+  assert.deepEqual(moved(board, ["pic"], [image("pic", 0, 0, 200, 60)]), [["a", [206, 30], [294, 30]]]);
 });
 
 test("both boxes moved alike: the arrow moves whole, bends and words too", () => {

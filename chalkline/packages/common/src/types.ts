@@ -1,4 +1,5 @@
 import {z} from "zod";
+import { MAX_TEXT_LENGTH } from "./protocol";
 
 /**
  * Username: letters, digits, dot, dash, underscore. "@" is excluded so a
@@ -50,14 +51,17 @@ export const ClaimAccountSchema = z.object({
  * Canvas name (create and rename). Display only; the link is the shareId.
  * Characters that break URL paths are excluded because old name links still resolve.
  */
-export const CreateRoomSchema = z.object({
-   slug : z
-       .string()
-       .trim()
-       .min(3, "Use at least 3 characters")
-       .max(20, "Use at most 20 characters")
-       .regex(/^[^/\\?#%\u0000-\u001f]+$/, "Names cannot contain / \\ ? # or %")
-})
+const RoomName = z
+    .string()
+    .trim()
+    .min(3, "Use at least 3 characters")
+    .max(20, "Use at most 20 characters")
+    .regex(/^[^/\\?#%\u0000-\u001f]+$/, "Names cannot contain / \\ ? # or %")
+
+export const CreateRoomSchema = z.object({ slug: RoomName })
+
+/** A new canvas may come without a name: the server gives it a stand-in that auto-title can replace. */
+export const NewRoomSchema = z.object({ slug: RoomName.optional() })
 
 /**
  * Image formats the board accepts.
@@ -141,10 +145,11 @@ export const SaveAiKeySchema = z.object({
     baseUrl: z.string().trim().url("Enter a full URL, like http://localhost:11434/v1").max(200).optional(),
 })
 
-/** Renaming a key, choosing its model, or making it the default. */
+/** Renaming a key, choosing its model or its images model, or making it the default. */
 export const UpdateAiKeySchema = z.object({
     label: z.string().trim().min(1).max(40).optional(),
     defaultModel: z.string().min(1).max(100).nullable().optional(),
+    imageModel: z.string().min(1).max(100).nullable().optional(),
     isDefault: z.literal(true).optional(),
 })
 
@@ -173,3 +178,155 @@ export const AiTidySchema = z.object({
         .min(2, "Select at least two shapes to tidy")
         .max(MAX_TIDY_SHAPES, `Tidy at most ${MAX_TIDY_SHAPES} shapes at a time`),
 })
+
+/**
+ * What the browser sends when the AI reads a board (apps/web/draw/digest.ts
+ * builds it, with the same limits; an API test checks they match). Boxes go
+ * by refs like n3, never shape ids. Text is cut by character in the browser,
+ * and an emoji is two UTF-16 units, which is what these lengths count.
+ */
+export const MAX_DIGEST_NODES = 300;
+export const MAX_DIGEST_LINKS = 600;
+export const MAX_DIGEST_SEQUENCES = 20;
+export const MAX_DIGEST_MESSAGES = 300;
+export const MAX_DIGEST_LOOSE = 200;
+export const MAX_DIGEST_WORDS = 200;
+export const MAX_DIGEST_TEXT = 300;
+export const MAX_DIGEST_CHARS = 24_000;
+
+const DigestRef = z.string().regex(/^n[1-9]\d{0,5}$/, "Invalid board reference");
+const DigestText = z.string().max(MAX_DIGEST_TEXT * 2);
+const Flag = z.literal(true).optional();
+const Count = z.number().int().min(0).max(1e7);
+
+export const BoardDigestSchema = z
+    .object({
+        nodes: z
+            .array(z.object({
+                ref: DigestRef,
+                name: DigestText,
+                shape: z.enum(["box", "diamond", "parallelogram", "triangle", "cylinder", "circle", "image"]),
+                // an image's, which the server looks its description up by
+                hash: z.string().regex(/^[a-f0-9]{64}$/, "Invalid image").optional(),
+                parent: DigestRef.optional(),
+                focus: Flag,
+            }))
+            .max(MAX_DIGEST_NODES),
+        links: z
+            .array(z.object({ from: DigestRef, to: DigestRef, label: DigestText.optional(), directed: z.boolean(), dashed: Flag }))
+            .max(MAX_DIGEST_LINKS),
+        sequences: z
+            .array(z
+                .object({
+                    participants: z.array(DigestText).min(1).max(MAX_DIGEST_NODES),
+                    messages: z
+                        .array(z.object({ from: Count, to: Count, label: DigestText, reply: Flag }))
+                        .max(MAX_DIGEST_MESSAGES),
+                    focus: Flag,
+                })
+                .refine((s) => s.messages.every((m) => m.from < s.participants.length && m.to < s.participants.length), "A message names a participant that isn't there"))
+            .max(MAX_DIGEST_SEQUENCES),
+        loose: z
+            .array(z.object({ from: DigestRef.optional(), to: DigestRef.optional(), label: DigestText.optional(), directed: z.boolean() }))
+            .max(MAX_DIGEST_LOOSE),
+        words: z.array(z.object({ text: DigestText, focus: Flag })).max(MAX_DIGEST_WORDS),
+        left: z.object({ freehand: Count, cut: Count }),
+    })
+    .refine((d) => d.sequences.reduce((n, s) => n + s.messages.length, 0) <= MAX_DIGEST_MESSAGES, "The board has too many messages")
+    .refine((d) => digestChars(d) <= MAX_DIGEST_CHARS, "The board is too big to send")
+
+export type BoardDigest = z.infer<typeof BoardDigestSchema>
+
+function digestChars(d: {
+    nodes: { name: string }[];
+    links: { label?: string }[];
+    sequences: { participants: string[]; messages: { label: string }[] }[];
+    loose: { label?: string }[];
+    words: { text: string }[];
+}): number {
+    const sum = (texts: (string | undefined)[]) => texts.reduce((n, t) => n + (t?.length ?? 0), 0);
+    return sum(d.nodes.map((n) => n.name)) + sum(d.links.map((l) => l.label)) + sum(d.loose.map((l) => l.label)) + sum(d.words.map((w) => w.text))
+        + d.sequences.reduce((n, s) => n + sum(s.participants) + sum(s.messages.map((m) => m.label)), 0);
+}
+
+/**
+ * A question about a board, with the board as the browser read it (the
+ * selection marked as focus), or a summary or critique of it (of the marked
+ * part, when there is one); `question` is then the line the chat shows, such as "Critique the selection".
+ */
+export const AiAskSchema = z.object({
+    roomId: AiRoomId,
+    question: AiPrompt.min(1, "Type a question"),
+    board: BoardDigestSchema,
+    kind: z.enum(["ask", "summary", "critique"]).default("ask"),
+})
+
+/** Brainstorming sticky notes: the topic, which may be empty, and the board as the browser read it (the selection marked as focus). */
+/**
+ * Asking the AI to label an image's parts: a copy of the image the browser
+ * made at a size models read without resizing (base64), and where the image
+ * is on the board, which the labels go beside.
+ */
+export const AiAnnotateSchema = z.object({
+    roomId: AiRoomId,
+    prompt: AiPrompt.default(""),
+    image: z.string().min(1).max(3_000_000, "That image is too detailed to annotate").regex(/^[A-Za-z0-9+/]+={0,2}$/, "That image isn't base64"),
+    box: z.object({
+        x: z.number().min(-1e9).max(1e9),
+        y: z.number().min(-1e9).max(1e9),
+        width: z.number().positive().max(1e9),
+        height: z.number().positive().max(1e9),
+    }),
+})
+
+/** Asking the AI to make an image from words. */
+export const AiImageSchema = z.object({
+    roomId: AiRoomId,
+    prompt: AiPrompt.min(1, "Describe the image to make"),
+})
+
+export const AiBrainstormSchema = z.object({
+    roomId: AiRoomId,
+    prompt: AiPrompt.default(""),
+    board: BoardDigestSchema,
+})
+
+/** Shapes Fix spelling or Translate takes at once; the web app's `wordsTarget` has the same cap. */
+export const MAX_WORD_ITEMS = 300;
+
+/** Fixing the spelling of, or translating, the words on shapes: each shape's id and its words as the browser sent them. */
+export const AiWordsSchema = z
+    .object({
+        roomId: AiRoomId,
+        mode: z.enum(["spelling", "translate"]),
+        language: z.string().trim().min(2, "Choose a language").max(40, "Use a shorter language name").optional(),
+        items: z
+            .array(z.object({ id: z.string().min(1).max(100), text: z.string().min(1).max(MAX_TEXT_LENGTH) }))
+            .min(1, "There are no words to work on")
+            .max(MAX_WORD_ITEMS, `At most ${MAX_WORD_ITEMS} shapes at once`),
+    })
+    .refine((body) => body.mode !== "translate" || body.language, { message: "Choose a language to translate into", path: ["language"] })
+
+/** Naming a board from what's on it, which only its owner may ask for, once. */
+export const AiTitleSchema = z.object({
+    roomId: AiRoomId,
+    board: BoardDigestSchema,
+})
+
+/** Longest search, in characters; the dashboard's box has the same cap. */
+export const MAX_SEARCH_QUERY = 200;
+
+/**
+ * Searching inside every board you can open. Strict: a request can't name a
+ * board, so there is no board to check it against.
+ */
+export const SearchSchema = z.strictObject(
+    {
+        q: z
+            .string("Type what to search for")
+            .trim()
+            .min(2, "Type at least two characters to search")
+            .max(MAX_SEARCH_QUERY, `Keep a search under ${MAX_SEARCH_QUERY} characters`),
+    },
+    "A search takes only the words to look for",
+)

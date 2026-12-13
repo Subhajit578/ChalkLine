@@ -129,11 +129,11 @@ export function paintShapes(
 
     switch (shape.type) {
       case "rect":
-        renderer.rect(shape.x, shape.y, shape.width, shape.height, color, options.shade, shape.kind);
+        renderer.rect(shape.x, shape.y, shape.width, shape.height, color, options.shade, shape.kind, shape.fill);
         if (shape.label && !editing) paintLabel(renderer, shape, options.color("ink"));
         break;
       case "circle":
-        renderer.circle(shape.centerX, shape.centerY, shape.radius, color, options.shade, shape.kind);
+        renderer.circle(shape.centerX, shape.centerY, shape.radius, color, options.shade, shape.kind, shape.fill);
         if (shape.label && !editing) paintLabel(renderer, shape, options.color("ink"));
         break;
       case "pencil":
