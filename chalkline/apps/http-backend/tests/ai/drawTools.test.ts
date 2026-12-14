@@ -769,6 +769,18 @@ test("a part's type is read loosely: synonyms and names ending in a kind map, an
   assert.ok(textsOf(shapes).some((t) => t.text === "☐ Dark mode"));
 });
 
+test("a part whose words came as its first item says them: an input's, and a card's title", () => {
+  const body = [
+    { type: "input", items: ["Search..."] },
+    { type: "card", items: ["Balance", "$12", "+2%"] },
+    { type: "card", text: "Orders", items: ["354"] },
+  ];
+  const { shapes, dropped } = toShapes([wireframe([{ title: "Home", body }])]);
+  assert.equal(dropped, 0);
+  assert.ok(shapes.some((s) => s.type === "rect" && s.data.label === "Search..."));
+  assert.deepEqual(textsOf(shapes).map((t) => t.text), ["Home", "Balance", "$12", "+2%", "Orders", "354"]);
+});
+
 test("a wireframe's limits drop the rest and count it: screens, parts, list rows, tabs, a row's parts, a card's lines", () => {
   const many = (n: number, word: string) => Array.from({ length: n }, (_, i) => `${word} ${i}`);
   const screen = {

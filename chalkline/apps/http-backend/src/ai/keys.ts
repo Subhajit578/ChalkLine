@@ -113,7 +113,8 @@ export async function markKeyUsed(keyId: string) {
   await prismaClient.aiKey.update({ where: { id: keyId }, data: { lastUsedAt: new Date() } }).catch(() => {});
 }
 
-export function aiKeyRoutes(saveLimiter: RequestHandler): Router {
+/** `checkLimits`: what saving a key and listing its models go through, the two requests that call the provider. */
+export function aiKeyRoutes(checkLimits: RequestHandler[]): Router {
   const router = Router();
 
   router.get("/ai/keys", isLoggedIn, async (req, res) => {
@@ -129,7 +130,7 @@ export function aiKeyRoutes(saveLimiter: RequestHandler): Router {
     }
   });
 
-  router.post("/ai/keys", isLoggedIn, saveLimiter, async (req, res) => {
+  router.post("/ai/keys", isLoggedIn, ...checkLimits, async (req, res) => {
     const parsed = SaveAiKeySchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: parsed.error.issues[0]?.message ?? "Invalid key" });
     const { provider, label, apiKey } = parsed.data;
@@ -195,7 +196,7 @@ export function aiKeyRoutes(saveLimiter: RequestHandler): Router {
     }
   });
 
-  router.get("/ai/keys/:id/models", isLoggedIn, saveLimiter, async (req, res) => {
+  router.get("/ai/keys/:id/models", isLoggedIn, ...checkLimits, async (req, res) => {
     try {
       const opened = await openKey(req.userId!, String(req.params.id));
       if (!opened) return res.status(404).send({ message: "No such key" });

@@ -70,20 +70,38 @@ export async function aiDraw(roomId: string, prompt: string, signal?: AbortSigna
   return generationOf(res.data);
 }
 
-/** Ask the AI to label an image's parts: `image` is its vision copy (base64), `box` where it is on the board. */
+/** Ask the AI to label an image's parts: `image` is its vision copy (base64), `box` where it is on the board, `taken` the boxes of what is near it, which the labels keep off. */
 export async function aiAnnotate(
   roomId: string,
   prompt: string,
   image: string,
   box: { x: number; y: number; width: number; height: number },
+  taken: { x: number; y: number; width: number; height: number }[],
   signal?: AbortSignal
 ): Promise<GenerationResult> {
   const res = await axios.post(
     `${API_URL}/ai/annotate`,
-    { roomId, prompt, image, box },
+    { roomId, prompt, image, box, taken },
     { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
   return generationOf(res.data);
+}
+
+/** A note as it is sent to be read: a picture of its strokes alone (base64), where it is on the board, and its colour. */
+export type NoteToRead = { image: string; box: { x: number; y: number; width: number; height: number }; color: string };
+
+/** Ask the AI to read handwriting: a text shape for each note it found words in, `read[i]` saying which note shape i is. */
+export async function aiHandwriting(roomId: string, notes: NoteToRead[], signal?: AbortSignal): Promise<GenerationResult & { read: number[] }> {
+  const res = await axios.post(
+    `${API_URL}/ai/handwriting`,
+    { roomId, notes },
+    { headers: { Authorization: `Bearer ${getToken()}` }, signal }
+  );
+  const result = generationOf(res.data);
+  // paired by id: generationOf leaves out a shape this client can't draw
+  const { shapes, read } = res.data as { shapes: ShapeRow[]; read: number[] };
+  const noteOf = new Map(shapes.map((row, i) => [row.id, read[i]]));
+  return { ...result, read: result.shapes.map((s) => noteOf.get(s.id) ?? -1) };
 }
 
 /** Ask the AI to make an image from words, with your key's Images model. */

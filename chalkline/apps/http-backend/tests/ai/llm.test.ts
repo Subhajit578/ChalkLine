@@ -94,7 +94,21 @@ test("models that think before answering get room for it; others get the budget 
   assert.equal(await budget("openai", "gpt-4o"), 500);
   assert.equal(await budget("gemini", "gemini-2.5-flash"), 500 + THINKING_ROOM);
   assert.equal(await budget("gemini", "gemini-3-pro-preview"), 500 + THINKING_ROOM);
+  assert.equal(await budget("gemini", "gemini-pro-latest"), 500 + THINKING_ROOM);
   assert.equal(await budget("gemini", "gemini-2.0-flash"), 500);
+});
+
+test("Gemini 3 and later are asked to think little; earlier ones, which refuse a level, aren't", async () => {
+  const thinking = async (model: string) => {
+    const seen: Seen[] = [];
+    await createLLM({ provider: "gemini", model, apiKey: KEY, fetch: fakeFetch(REPLIES.gemini.tools, 200, seen) }).generate(ask);
+    return seen[0]!.body.generationConfig.thinkingConfig;
+  };
+  assert.deepEqual(await thinking("gemini-3.6-flash"), { thinkingLevel: "low" });
+  assert.deepEqual(await thinking("gemini-4-hydrogen"), { thinkingLevel: "low" });
+  assert.deepEqual(await thinking("gemini-flash-latest"), { thinkingLevel: "low" });
+  assert.equal(await thinking("gemini-2.5-flash"), undefined);
+  assert.equal(await thinking("gemini-2.0-flash"), undefined);
 });
 
 /** A provider that never answers: the call ends only when its signal is aborted. */

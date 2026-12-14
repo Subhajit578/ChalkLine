@@ -55,6 +55,8 @@ export declare function createLimiter(name: string, concurrency: number, queueLi
 export declare function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T>;
 /** `fn`, and once more if its error passes `again`: only for calls that are safe to run twice. */
 export declare function retryOnce<T>(fn: () => Promise<T>, again: (err: unknown) => boolean): Promise<T>;
+/** `write`, and once more if it failed and `landed` (handed the error) finds nothing stored: only for writes that are safe to run twice. */
+export declare function retryUnlessLanded(write: () => Promise<unknown>, landed: (err: unknown) => Promise<boolean>): Promise<void>;
 /** Whether a Prisma operation only reads; raw SQL never counts. */
 export declare function isRead(operation: string): boolean;
 export declare const CLOSED: "closed";

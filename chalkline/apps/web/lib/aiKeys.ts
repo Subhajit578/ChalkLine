@@ -30,6 +30,9 @@ export async function listAiKeys(): Promise<AiKey[]> {
   return (await axios.get(`${API_URL}/ai/keys`, auth())).data.keys;
 }
 
+/** The key Image… spends on, as the server picks it (`resolveImageModel`): the default if it has an Images model, else the oldest that does. `keys` in the order `listAiKeys` gives. */
+export const imageKeyOf = (keys: AiKey[]) => keys.find((k) => k.isDefault && k.imageModel) ?? keys.find((k) => k.imageModel);
+
 export async function saveAiKey(body: { provider: string; label: string; apiKey: string; baseUrl?: string }) {
   return (await axios.post(`${API_URL}/ai/keys`, body, auth())).data as { key: AiKey } & KeyModels;
 }

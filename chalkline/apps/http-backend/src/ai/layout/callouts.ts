@@ -4,14 +4,15 @@ import type { Frame } from "./notes";
 
 /**
  * Labels for the parts of an image: a column each side of it, every label
- * beside the parts it points at, an arrow from each label to its part.
- * Pure arithmetic in world units, from the image's box on the board;
- * drawTools.ts turns it into shapes.
+ * beside the parts it points at, an arrow from each label to its part. When
+ * something else on the board is in the way they go where it isn't: one
+ * side, or rows above and below. Pure arithmetic in world units, from the
+ * image's box on the board; drawTools.ts turns it into shapes.
  */
 
-/** Between the image and a column of labels: past SLACK, so graph.ts never reads a label's arrow as starting on the image. */
+/** Between the image and its labels: past SLACK, so graph.ts never reads a label's arrow as starting on the image. */
 export const CALLOUT_GAP = 48;
-const LABEL_GAP = 12; // between labels in a column
+const LABEL_GAP = 12; // between labels in a column, and between a label and anything else on the board
 const SHORT = 4; // how far short of its part an arrow stops
 const MAX_A_SIDE = 5;
 
@@ -25,22 +26,66 @@ export type Callouts = {
 const middle = (f: Frame) => ({ x: f.x + f.width / 2, y: f.y + f.height / 2 });
 
 /**
- * Where the labels for `parts` (boxes inside `image`) go, each `label` big.
+ * Where the labels for `parts` (boxes inside `image`) go, each `label` big,
+ * clear of `taken` (the boxes of whatever else is near the image).
  * A part goes on the side its middle is on; a side past five hands the parts
- * nearest the middle to the other. A column runs in the order of what it
- * points at, its labels pushed apart and the whole centred on its parts, so
- * it may run above or below the image. Two arrows that cross swap labels
- * until none do: every swap shortens the arrows in all, so it ends.
+ * nearest the middle to the other. If a label there would cover something
+ * taken, the next arrangement is tried: every label on the right, on the
+ * left, in rows above and below, all above, all below. The first that covers
+ * nothing is used, else the one covering least. With nothing taken that is
+ * always the two columns.
  */
-export function layoutCallouts(image: Frame, parts: Frame[], label: Size): Callouts {
-  const centre = image.x + image.width / 2;
-  const byX = (a: number, b: number) => middle(parts[a]!).x - middle(parts[b]!).x;
+export function layoutCallouts(image: Frame, parts: Frame[], label: Size, taken: Frame[] = []): Callouts {
   const ids = parts.map((_, i) => i);
-  const left = ids.filter((i) => middle(parts[i]!).x < centre).sort(byX);
-  const right = ids.filter((i) => middle(parts[i]!).x >= centre).sort(byX);
-  while (left.length > MAX_A_SIDE) right.unshift(left.pop()!);
-  while (right.length > MAX_A_SIDE) left.push(right.shift()!);
+  // the parts before the image's middle along an axis, and those after it, neither more than five
+  const halves = (axis: "x" | "y"): [number[], number[]] => {
+    const centre = axis === "x" ? image.x + image.width / 2 : image.y + image.height / 2;
+    const by = (a: number, b: number) => middle(parts[a]!)[axis] - middle(parts[b]!)[axis];
+    const near = ids.filter((i) => middle(parts[i]!)[axis] < centre).sort(by);
+    const far = ids.filter((i) => middle(parts[i]!)[axis] >= centre).sort(by);
+    while (near.length > MAX_A_SIDE) far.unshift(near.pop()!);
+    while (far.length > MAX_A_SIDE) near.push(far.shift()!);
+    return [near, far];
+  };
+  const covered = (out: Callouts) =>
+    out.labels.filter((p) =>
+      taken.some((t) => p.x - LABEL_GAP < t.x + t.width && t.x < p.x + label.width + LABEL_GAP && p.y - LABEL_GAP < t.y + t.height && t.y < p.y + label.height + LABEL_GAP),
+    ).length;
 
+  const tries: [number[], number[], boolean][] = [
+    [...halves("x"), false],
+    [[], ids, false],
+    [ids, [], false],
+    [...halves("y"), true],
+    [[], ids, true],
+    [ids, [], true],
+  ];
+  let best: { out: Callouts; covers: number } | null = null;
+  for (const [before, after, turned] of tries) {
+    const out = (turned ? rows : columns)(image, parts, label, before, after);
+    const covers = covered(out);
+    if (covers === 0) return out;
+    if (!best || covers < best.covers) best = { out, covers };
+  }
+  return best!.out;
+}
+
+/** Rows of labels over `image` for the parts in `above` and under it for those in `below`: the columns of everything with x and y changed over, changed back. */
+function rows(image: Frame, parts: Frame[], label: Size, above: number[], below: number[]): Callouts {
+  const frame = (f: Frame): Frame => ({ x: f.y, y: f.x, width: f.height, height: f.width });
+  const point = (p: Point): Point => ({ x: p.y, y: p.x });
+  const out = columns(frame(image), parts.map(frame), { width: label.height, height: label.width }, above, below);
+  return { labels: out.labels.map(point), arrows: out.arrows.map(([from, to]): [Point, Point] => [point(from), point(to)]) };
+}
+
+/**
+ * A column of labels left of `image` for the parts in `left`, and one right
+ * of it for those in `right`. A column runs in the order of what it points
+ * at, its labels pushed apart and the whole centred on its parts, so it may
+ * run above or below the image. Two arrows that cross swap labels until
+ * none do: every swap shortens the arrows in all, so it ends.
+ */
+function columns(image: Frame, parts: Frame[], label: Size, left: number[], right: number[]): Callouts {
   const labels: Point[] = new Array(parts.length);
   const arrows: [Point, Point][] = new Array(parts.length);
   for (const [side, column] of [[-1, left], [1, right]] as const) {

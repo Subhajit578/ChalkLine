@@ -775,18 +775,19 @@ function notesShapes({ groups }: Notes): { shapes: NewShape[]; dropped: number }
 }
 
 /**
- * Labels for an image's parts: red tinted boxes holding the words, in a
- * column each side of the image, and a red arrow from each to its part, as
- * layout/callouts.ts places them. Every label is the same size, tall enough
+ * Labels for an image's parts: red tinted boxes holding the words, beside
+ * the image, and a red arrow from each to its part, as layout/callouts.ts
+ * places them. Every label is the same size, tall enough
  * for the longest. `box` is the image on the board; each part's box is
- * fractions of it.
+ * fractions of it. `taken` is whatever else is near it, which the labels
+ * keep off.
  */
-export function annotateShapes(box: Frame, parts: { label: string; box: [number, number, number, number] }[]): NewShape[] {
+export function annotateShapes(box: Frame, parts: { label: string; box: [number, number, number, number] }[], taken: Frame[] = []): NewShape[] {
   const inner = (NOTE.w - 2 * PAD) * 0.9;
   const lines = Math.max(1, ...parts.map((p) => wrap(p.label, inner, FONT_SIZE).length));
   const label = { width: NOTE.w, height: even(lines * FONT_SIZE * LINE_HEIGHT + 2 * PAD) };
   const targets = parts.map(({ box: [l, t, r, b] }) => ({ x: box.x + l * box.width, y: box.y + t * box.height, width: (r - l) * box.width, height: (b - t) * box.height }));
-  const out = layoutCallouts(box, targets, label);
+  const out = layoutCallouts(box, targets, label, taken);
   const drawn = parts.flatMap((p, i): NewShape[] => [
     { type: "rect", data: { ...out.labels[i]!, ...label, color: "red", fill: "solid", label: p.label } },
     { type: "arrow", data: { points: out.arrows[i]!, color: "red" } },
@@ -821,8 +822,12 @@ export function partKind(type: string): PartKind | "row" {
 function wirePart(p: WirePartArgs, device: Device, count: (n: number) => void): Leaf | null {
   const kind = partKind(p.type);
   if (kind === "row") return null;
-  const text = p.text?.trim().replace(/\s+/g, " ") ?? "";
-  const items = (p.items ?? []).map((i) => i.trim().replace(/\s+/g, " ")).filter(Boolean);
+  const own = p.text?.trim().replace(/\s+/g, " ") ?? "";
+  const listed = (p.items ?? []).map((i) => i.trim().replace(/\s+/g, " ")).filter(Boolean);
+  // Gemini sends an input's words, or a card's title, as the first item
+  const lent = !own && kind !== "list" && kind !== "tabs";
+  const text = lent ? (listed[0] ?? "") : own;
+  const items = lent ? listed.slice(1) : listed;
   const keep = (most: number, length: number) => {
     const kept = items.slice(0, most).map((i) => clip(i, length));
     count(items.length - kept.length);

@@ -261,22 +261,53 @@ export const AiAskSchema = z.object({
     kind: z.enum(["ask", "summary", "critique"]).default("ask"),
 })
 
-/** Brainstorming sticky notes: the topic, which may be empty, and the board as the browser read it (the selection marked as focus). */
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Where something is on the board. */
+const BoardBox = z.object({
+    x: z.number().min(-1e9).max(1e9),
+    y: z.number().min(-1e9).max(1e9),
+    width: z.number().positive().max(1e9),
+    height: z.number().positive().max(1e9),
+});
+
+/** The most boxes around an image an annotate request may name: the browser sends the nearest (`ANNOTATE_TAKEN` in draw/placement.ts). */
+export const MAX_ANNOTATE_TAKEN = 200;
+
 /**
  * Asking the AI to label an image's parts: a copy of the image the browser
- * made at a size models read without resizing (base64), and where the image
- * is on the board, which the labels go beside.
+ * made at a size models read without resizing (base64), where the image is
+ * on the board, which the labels go beside, and the boxes of what else is
+ * near it, which they keep off. Never shown to the model.
  */
 export const AiAnnotateSchema = z.object({
     roomId: AiRoomId,
     prompt: AiPrompt.default(""),
-    image: z.string().min(1).max(3_000_000, "That image is too detailed to annotate").regex(/^[A-Za-z0-9+/]+={0,2}$/, "That image isn't base64"),
-    box: z.object({
-        x: z.number().min(-1e9).max(1e9),
-        y: z.number().min(-1e9).max(1e9),
-        width: z.number().positive().max(1e9),
-        height: z.number().positive().max(1e9),
-    }),
+    image: z.string().min(1).max(3_000_000, "That image is too detailed to annotate").regex(BASE64, "That image isn't base64"),
+    box: BoardBox,
+    taken: z.array(BoardBox).max(MAX_ANNOTATE_TAKEN).default([]),
+})
+
+/** Notes read in one request, and the most base64 one's picture may be: eight fit the 3 MB the route takes. */
+export const MAX_HANDWRITING_NOTES = 8;
+export const MAX_NOTE_IMAGE = 350_000;
+
+/**
+ * Handwriting to text: each note is a picture of its strokes alone (base64),
+ * where it is on the board, and its strokes' colour, kept as any shape's is.
+ */
+export const AiHandwritingSchema = z.object({
+    roomId: AiRoomId,
+    notes: z
+        .array(
+            z.object({
+                image: z.string().min(1).max(MAX_NOTE_IMAGE, "That handwriting is too detailed to read at once - select less of it").regex(BASE64, "That picture isn't base64"),
+                box: BoardBox,
+                color: z.string().min(1).max(40).default("ink"),
+            })
+        )
+        .min(1, "Select some handwriting first")
+        .max(MAX_HANDWRITING_NOTES, `At most ${MAX_HANDWRITING_NOTES} notes at a time`),
 })
 
 /** Asking the AI to make an image from words. */
@@ -285,6 +316,7 @@ export const AiImageSchema = z.object({
     prompt: AiPrompt.min(1, "Describe the image to make"),
 })
 
+/** Brainstorming sticky notes: the topic, which may be empty, and the board as the browser read it (the selection marked as focus). */
 export const AiBrainstormSchema = z.object({
     roomId: AiRoomId,
     prompt: AiPrompt.default(""),

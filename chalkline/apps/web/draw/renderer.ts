@@ -453,6 +453,15 @@ export class ShapeRenderer {
     this.arrowhead(points[points.length - 2], points[points.length - 1], color);
   }
   stroke(points: Point[], color: string) {
+    const first = points[0];
+    // a dot: a path of no length paints nothing in some browsers, so it is filled
+    if (first && points.every((p) => p.x === first.x && p.y === first.y)) {
+      this.ctx.fillStyle = color;
+      this.ctx.beginPath();
+      this.ctx.arc(first.x, first.y, this.strokeWidth(2) / 2, 0, Math.PI * 2);
+      this.ctx.fill();
+      return;
+    }
     this.path(points, color, 2);
   }
 

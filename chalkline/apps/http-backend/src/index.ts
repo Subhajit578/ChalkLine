@@ -7,6 +7,7 @@ import { aiKeyRoutes } from './ai/keys'
 import { aiRoutes } from './ai/routes'
 import { imageRoutes } from './ai/makeImage'
 import { chatRoutes } from './ai/chat'
+import { atOnce } from './ai/atOnce'
 import { visibleRooms } from './rooms'
 import { searchRoutes } from './search/routes'
 import {CreateUserSchema,SigninUserSchema,CreateRoomSchema,NewRoomSchema,ClaimAccountSchema,PresignUploadSchema,ConfirmUploadSchema,UpdateAvatarSchema,SaveNoteSchema,MAX_IMAGE_BYTES} from "@repo/common/types";
@@ -118,8 +119,8 @@ app.use(cors({
 }))
 
 // after cors(), so a body refused as unreadable or too large still reaches the browser with its message;
-// an image to annotate travels in the body, everything else keeps express's 100 KB
-app.use("/ai/annotate", express.json({ limit: "3mb" }))
+// an image to annotate and pictures of handwriting travel in the body, everything else keeps express's 100 KB
+app.use(["/ai/annotate", "/ai/handwriting"], express.json({ limit: "3mb" }))
 app.use(express.json())
 
 /**
@@ -179,14 +180,36 @@ const fileInfoLimiter = perUserLimit(10 * 60 * 1000, 600, "Too many requests - w
 const noteLimiter = perUserLimit(60 * 1000, 120, "Saving the note too often - wait a moment");
 const aiLimiter = perUserLimit(60 * 1000, 10, "Slow down - wait a minute before asking the AI again");
 const aiKeyLimiter = perUserLimit(10 * 60 * 1000, 20, "Too many key checks - wait a few minutes");
+/** By address too: a key check calls the provider, and every guest account made from one address would otherwise get twenty. */
+const aiKeyAddressLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 120,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { message: "Too many key checks from this network - wait a few minutes" },
+});
 /** Reading and clearing your chat, not asking: that goes through aiLimiter. */
 const chatLimiter = perUserLimit(60 * 1000, 60, "Too many chat requests - wait a moment");
 const searchLimiter = perUserLimit(60 * 1000, 30, "Too many searches - wait a moment");
 
-app.use(aiKeyRoutes(aiKeyLimiter));
-app.use(aiRoutes(aiLimiter));
-app.use(imageRoutes(aiLimiter));
-app.use(chatRoutes(aiLimiter, chatLimiter));
+// Model calls are paid for by the caller's own key, so these protect the server, not anyone's bill.
+// shortcut: every count here lives in this process's memory, move them to a shared store when the API runs as more than one
+const aiDayLimiter = perUserLimit(24 * 60 * 60 * 1000, 500, "That's 500 AI requests in a day - the limit resets within 24 hours");
+/** By address, since twenty guest accounts made from one would otherwise get 200 a minute between them. */
+const aiAddressLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { message: "Too many AI requests from this network - wait a minute" },
+});
+/** What every route that calls a model goes through. At once is last, so a request a rate limit refuses never holds a running slot. */
+const aiLimits = [aiLimiter, aiDayLimiter, aiAddressLimiter, atOnce(2, "Two of your AI requests are still running - wait for one to finish")];
+
+app.use(aiKeyRoutes([aiKeyLimiter, aiKeyAddressLimiter]));
+app.use(aiRoutes(aiLimits));
+app.use(imageRoutes(aiLimits));
+app.use(chatRoutes(aiLimits, chatLimiter));
 app.use(searchRoutes(searchLimiter));
 
 /** Max canvases per account. */

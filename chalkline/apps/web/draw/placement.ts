@@ -107,3 +107,23 @@ export function clearSpot(
   const end = taken.reduce((r, a) => (a.top < bottom && top < a.bottom ? Math.max(r, a.right) : r), centre.x - size.width / 2 - margin);
   return { x: end + margin + size.width / 2, y: centre.y };
 }
+
+/** The most boxes an annotate request names: what the server takes (`MAX_ANNOTATE_TAKEN` in @repo/common). */
+export const ANNOTATE_TAKEN = 200;
+/** How far from an image its labels can land: a row of eight is 1,524 wide. */
+const ANNOTATE_REACH = 800;
+
+/**
+ * What labels around `box` have to keep off: the boxes of `others` within
+ * reach of it, the nearest first. One that `box` sits inside is a frame
+ * around it, not something in the way. A box with no width or height (a
+ * level line) is given some, since the server refuses one without.
+ */
+export function takenNear(box: Area, others: readonly Area[]): { x: number; y: number; width: number; height: number }[] {
+  const gap = (o: Area) => Math.max(o.left - box.right, box.left - o.right, o.top - box.bottom, box.top - o.bottom, 0);
+  return others
+    .filter((o) => gap(o) <= ANNOTATE_REACH && !(o.left <= box.left && o.top <= box.top && o.right >= box.right && o.bottom >= box.bottom))
+    .sort((a, b) => gap(a) - gap(b))
+    .slice(0, ANNOTATE_TAKEN)
+    .map((o) => ({ x: o.left, y: o.top, width: Math.max(1, o.right - o.left), height: Math.max(1, o.bottom - o.top) }));
+}

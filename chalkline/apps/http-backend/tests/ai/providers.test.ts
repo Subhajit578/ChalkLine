@@ -85,6 +85,30 @@ test("a key out of credit says so and is never retried: a 402 from any provider,
   await assert.rejects(send("openai", { url: "https://provider.test/x", headers: {} }, { timeoutMs: 1000, fetch: answering({ error: { code: "rate_limit_exceeded" } }, 429).fetch }), refusedWith("OpenAI is rate limiting this key - try again shortly", 429));
 });
 
+test("Gemini's free tier says which limit was hit: a model it leaves out, a day's allowance, or a minute's", async () => {
+  // Google's own 429, cut down: the quota id says which limit, and a limit of 0 means the model isn't on the free tier
+  const quota = (quotaId: string, limit: number) => ({
+    error: {
+      code: 429,
+      status: "RESOURCE_EXHAUSTED",
+      message: `You exceeded your current quota.\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: ${limit}, model: m`,
+      details: [{ violations: [{ quotaId }] }, { retryDelay: "30s" }],
+    },
+  });
+  const refused = (body: unknown) => send("gemini", { url: "https://provider.test/x", headers: {} }, { timeoutMs: 1000, fetch: answering(body, 429).fetch });
+  await assert.rejects(
+    refused(quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 0)),
+    refusedWith("Gemini's free tier doesn't include this model - choose another in AI keys, or turn on billing for this key's project", 402),
+  );
+  await assert.rejects(
+    refused(quota("GenerateRequestsPerDayPerProjectPerModel-FreeTier", 20)),
+    refusedWith("Gemini's free limit for this model is used up for today - choose another model in AI keys, or try again tomorrow", 429),
+  );
+  await assert.rejects(refused(quota("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", 5)), refusedWith("Gemini is rate limiting this key - try again shortly", 429));
+  // a paid key's rate limit names no free-tier quota
+  await assert.rejects(refused({ error: { code: 429, message: "Resource exhausted, limit: 0", status: "RESOURCE_EXHAUSTED" } }), refusedWith("Gemini is rate limiting this key - try again shortly", 429));
+});
+
 test("a refusal handed to onRefusal holds no part of a key: OpenAI's 401 repeats it masked, and any key is taken out", async () => {
   const bodies: unknown[] = [];
   const onRefusal = (_status: number, body: unknown) => bodies.push(body);

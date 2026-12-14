@@ -1,13 +1,16 @@
 "use client";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { IconButton } from "./IconButton";
@@ -16,6 +19,7 @@ import {
   Monitor,
   Moon,
   Pencil,
+  PencilRuler,
   RectangleHorizontalIcon,
   Sun,
   Trash2,
@@ -43,6 +47,8 @@ import {
   GripVertical,
   GripHorizontal,
   StickyNote as NoteIcon,
+  Volume2,
+  Square,
 } from "lucide-react";
 import { Game, TextRequest } from "@/draw/Game";
 import type { Edge } from "@/draw/routing";
@@ -62,6 +68,9 @@ import type { AiRequest } from "./AiChat";
 import { ChangesNote } from "./ChangesNote";
 import { FoundNote } from "./FoundNote";
 import { readFound } from "@/draw/found";
+import type { BoardLine } from "@/draw/speech";
+import { currentReading, speaker, subscribeReading } from "@/lib/speak";
+import { useBoardLines } from "./useBoardLines";
 import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
 import { DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONTS } from "@/draw/renderer";
 import type { ConnectionStatus, RoomConnection } from "@/draw/connection";
@@ -87,6 +96,8 @@ export type Tool =
   | "triangle"
   | "cylinder"
   | "pencil"
+  // draws like the pencil; a stroke that is clearly a shape is saved as that shape
+  | "smartPencil"
   | "line"
   | "arrow"
   | "slantArrow"
@@ -214,8 +225,18 @@ export function Canvas({
     game?.setOnTextRequest((at) => setEditing(at));
   }, [game]);
 
+  // A notice from the board with a button is the smart pencil's "Made it a
+  // circle - Undo". Only the latest snap can be taken back, so it replaces
+  // the one before: quick drawing doesn't stack toasts.
+  const snapNotice = useRef<string | null>(null);
   useEffect(() => {
-    game?.setOnNotice(showNotice);
+    game?.setOnNotice((message, tone, action) => {
+      if (!action) return showNotice(message, tone);
+      const notice = makeNotice(message, tone, false, action);
+      const previous = snapNotice.current;
+      snapNotice.current = notice.id;
+      setNotices((current) => [...current.filter((n) => n.id !== previous), notice]);
+    });
   }, [game, showNotice]);
 
   // Game asks for a tool change after adding an image, so the picture arrives
@@ -260,6 +281,29 @@ export function Canvas({
       if (ids && game.zoomToShapes(ids)) setFound(ids);
     });
   }, [game]);
+
+  // Read aloud: the page's speaker says which line it is on, and that line's shapes are highlighted.
+  // The board has one highlight, so the notes under the faces give theirs up while a reading has it
+  const { lines: boardLines, linesNow } = useBoardLines(game, slug);
+  const reading = useSyncExternalStore(subscribeReading, currentReading, () => null);
+  const readingBoard = reading?.key === "board";
+  const spoken = useRef<BoardLine[]>([]);
+  useEffect(() => {
+    if (!game || !readingBoard) return;
+    const ids = new Set(spoken.current[reading?.line ?? -1]?.ids);
+    game.setHighlighted(ids);
+    // the view follows the reading, but only to a line that doesn't already show
+    game.reveal(ids);
+    return () => game.setHighlighted(new Set());
+  }, [game, readingBoard, reading]);
+  // leaving the board stops the reading
+  useEffect(() => () => speaker()?.stop(), []);
+  function toggleReading() {
+    if (!game) return;
+    if (readingBoard) return speaker()?.stop();
+    spoken.current = linesNow(game.hasSelection());
+    speaker()?.read("board", spoken.current.map((l) => l.text));
+  }
 
   const [aiOpen, setAiOpen] = useState(false);
   // a summary the changes note asked for, until the Ask tab takes it
@@ -492,10 +536,27 @@ export function Canvas({
           the ratio between them is what buys the sharpness. */}
       <canvas
         ref={canvasRef}
+        // a canvas says nothing to a screen reader: it gets a name, and the board follows as text
+        role="img"
+        aria-label={`Whiteboard: ${slug}. What is on it follows as text.`}
         width={Math.round(size.w * dpr)}
         height={Math.round(size.h * dpr)}
-        style={{ width: size.w, height: size.h, display: "block" }}
+        // touchAction: without it the browser scrolls and zooms the page and takes the touch away from the board
+        style={{
+          width: size.w,
+          height: size.h,
+          display: "block",
+          touchAction: "none",
+          userSelect: "none",
+          WebkitUserSelect: "none",
+          WebkitTouchCallout: "none",
+        }}
+        // a finger held still is a slow drag, not a request for the long-press menu
+        onContextMenu={(e) => {
+          if ((e.nativeEvent as PointerEvent).pointerType === "touch") e.preventDefault();
+        }}
       />
+      <BoardText lines={boardLines} />
 
       {/* key: each editor is a fresh instance. Reusing one would keep the
           previous text (the textarea is uncontrolled, so defaultValue only
@@ -643,8 +704,8 @@ export function Canvas({
         below={
           game && (
             <>
-              {found && <FoundNote game={game} ids={found} palette={palette} onDismiss={dismissFound} />}
-              <ChangesNote game={game} roomId={roomId} palette={palette} onSummarise={summariseChanges} quiet={found !== null} />
+              {found && <FoundNote game={game} ids={found} palette={palette} onDismiss={dismissFound} quiet={readingBoard} />}
+              <ChangesNote game={game} roomId={roomId} palette={palette} onSummarise={summariseChanges} quiet={found !== null || readingBoard} />
             </>
           )
         }
@@ -673,6 +734,8 @@ export function Canvas({
         onZoomToFit={() => game?.zoomToFit()}
         onExport={handleExport}
         exporting={exporting}
+        reading={readingBoard}
+        onToggleReading={speaker() ? toggleReading : null}
         gridOn={gridOn}
         onToggleGrid={() => game?.toggleGrid()}
         noteOpen={noteOpen}
@@ -685,6 +748,23 @@ export function Canvas({
     </div>
   );
 }
+
+/**
+ * The board as a list a screen reader can step through, out of sight. Not a
+ * live region: one would read every change out while other people draw.
+ * `lines` only changes when its text does, so that is when this renders.
+ */
+const BoardText = memo(function BoardText({ lines }: { lines: BoardLine[] }) {
+  return (
+    <section aria-label="This board as text" className="sr-only">
+      <ul>
+        {lines.map((line, i) => (
+          <li key={i}>{line.text}</li>
+        ))}
+      </ul>
+    </section>
+  );
+});
 
 /**
  * The top-right corner: your note's chip beside the faces of the people on the
@@ -770,6 +850,8 @@ function TopBar({
   onZoomToFit,
   onExport,
   exporting,
+  reading,
+  onToggleReading,
   gridOn,
   onToggleGrid,
   noteOpen,
@@ -798,6 +880,9 @@ function TopBar({
   onResetView: () => void;
   onZoomToFit: () => void;
   onExport: (format: ExportFormat) => void;
+  reading: boolean;
+  /** null in a browser that can't speak */
+  onToggleReading: (() => void) | null;
   exporting: boolean;
   gridOn: boolean;
   onToggleGrid: () => void;
@@ -828,14 +913,23 @@ function TopBar({
   };
 
   // each group button shows the tool in use from its family, or the last one picked there
-  const [lastPicked, setLastPicked] = useState<Record<string, Tool>>({
+  const [lastPicked, setLastPicked] = useState<Record<string, Tool>>(() => ({
+    pencil: lastPencil(),
     box: "rect",
     round: "circle",
     arrow: "slantArrow",
-  });
+  }));
+  // the pencil button arms whichever pencil this browser used last
+  useEffect(() => {
+    try {
+      localStorage.setItem(PENCIL_KEY, lastPicked.pencil!);
+    } catch {
+      // private browsing: the pick lasts until the tab closes
+    }
+  }, [lastPicked.pencil]);
   // a group's menu was positioned against the bar, so it closes when the bar moves
   const closeKey = `${dock.edge}:${dock.offset}:${viewport.w}x${viewport.h}`;
-  const menuProps = { edge: dock.edge, closeKey, palette, iconProps };
+  const menuProps = { edge: dock.edge, bar: barRef, closeKey, palette, iconProps };
 
   function toolGroup(family: string, items: GroupItem<Tool>[], hint: string, menuLabel: string) {
     const current = items.some((i) => i.id === selectedTool) ? selectedTool : lastPicked[family]!;
@@ -862,16 +956,20 @@ function TopBar({
       style={{
         ...docked,
         display: "flex",
-        flexDirection: vertical ? "column" : "row",
-        // every tool in a column is taller than a laptop screen, and in a row
-        // wider than a narrow window: scroll, never clip
-        maxHeight: vertical ? `calc(100vh - ${DOCK_MARGIN * 2}px)` : undefined,
-        maxWidth: vertical ? undefined : `calc(100vw - ${DOCK_MARGIN * 2}px)`,
-        overflowY: vertical ? "auto" : undefined,
-        overflowX: vertical ? undefined : "auto",
+        // Every tool in a line is wider than a narrow window, and taller than
+        // a laptop screen: the bar wraps onto a second line, so no button is
+        // ever out of view. Down a side it is a row in vertical writing, as a
+        // flex column that wraps doesn't widen its own box.
+        flexWrap: "wrap",
+        writingMode: vertical ? "vertical-lr" : undefined,
+        // sized by its tools and the screen, never by where along the edge it sits
+        ...(vertical
+          ? { height: "max-content", maxHeight: `calc(100vh - ${DOCK_MARGIN * 2}px)` }
+          : { width: "max-content", maxWidth: `calc(100vw - ${DOCK_MARGIN * 2}px)` }),
         // above the bottom-centre "scroll back" pill (20) when docked at the bottom
         zIndex: 30,
-        gap: 12,
+        // between lines, then between tools
+        gap: "6px 12px",
         background: palette.panel,
         border: `1px solid ${palette.panelBorder}`,
         color: palette.panelText,
@@ -899,15 +997,9 @@ function TopBar({
         {vertical ? <GripHorizontal size={16} /> : <GripVertical size={16} />}
       </button>
 
-      {/* Tools */}
-      <div style={{ display: "flex", flexDirection: vertical ? "column" : "row", gap: 4 }}>
-        <IconButton
-          onClick={() => setSelectedTool("pencil")}
-          activated={selectedTool === "pencil"}
-          icon={<Pencil size={20} />}
-          title="Pencil"
-          {...iconProps}
-        />
+      {/* Tools. Each group wraps too, or one wider than a phone would still run off. */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+        {toolGroup("pencil", PENCIL_TOOLS, "click for the other pencil", "Pencils")}
         {/* the shapes: each button arms the one shown and opens its family */}
         {toolGroup("box", BOX_TOOLS, "click for more shapes", "Rectangle shapes")}
         {toolGroup("round", ROUND_TOOLS, "click for more shapes", "Round shapes")}
@@ -959,7 +1051,7 @@ function TopBar({
       <Divider color={palette.panelBorder} vertical={vertical} />
 
       {/* Colours: names, drawn in this theme's version of each */}
-      <div style={{ display: "flex", flexDirection: vertical ? "column" : "row", gap: 6 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
         {COLOR_NAMES.map((name) => (
           <button
             key={name}
@@ -989,7 +1081,7 @@ function TopBar({
       {/* On an infinite canvas being lost is a real state, and the only clue
           that you are is the zoom. The readout is the reset button, so the
           way out is where you were already looking. */}
-      <div style={{ display: "flex", flexDirection: vertical ? "column" : "row", alignItems: "center", gap: 2 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
         <IconButton
           onClick={onZoomOut}
           activated={false}
@@ -1011,6 +1103,8 @@ function TopBar({
             fontSize: 12,
             fontVariantNumeric: "tabular-nums",
             cursor: "pointer",
+            // the one tool with words: they stay level down a side
+            writingMode: "horizontal-tb",
           }}
         >
           {Math.round(zoom * 100)}%
@@ -1059,6 +1153,16 @@ function TopBar({
         menuLabel="Export"
         {...menuProps}
       />
+
+      {onToggleReading && (
+        <IconButton
+          onClick={onToggleReading}
+          activated={reading}
+          icon={reading ? <Square size={20} /> : <Volume2 size={20} />}
+          title={reading ? "Stop reading" : "Read the board aloud, or the selection"}
+          {...iconProps}
+        />
+      )}
 
       <IconButton
         onClick={onCycleTheme}
@@ -1117,6 +1221,23 @@ function ShapeIcon({ children }: { children: ReactNode }) {
     </svg>
   );
 }
+
+const PENCIL_KEY = "chalkline:pencil";
+
+/** The pencil this browser picked last. The plain one until the smart pencil is chosen. */
+function lastPencil(): Tool {
+  try {
+    return localStorage.getItem(PENCIL_KEY) === "smartPencil" ? "smartPencil" : "pencil";
+  } catch {
+    return "pencil";
+  }
+}
+
+/** The smart pencil draws the same way, then tidies what is clearly a shape. No AI in it. */
+const PENCIL_TOOLS: GroupItem<Tool>[] = [
+  { id: "pencil", label: "Pencil", icon: <Pencil size={20} /> },
+  { id: "smartPencil", label: "Smart pencil: tidies a circle, rectangle, rhombus, triangle, line or arrow", icon: <PencilRuler size={20} /> },
+];
 
 /** Rectangle and the outlines drawn in a rectangle's box, in menu order. */
 const BOX_TOOLS: GroupItem<Tool>[] = [
@@ -1187,6 +1308,7 @@ function ToolGroup<T extends string>({
   menuLabel,
   icon,
   edge,
+  bar,
   closeKey,
   palette,
   iconProps,
@@ -1202,6 +1324,8 @@ function ToolGroup<T extends string>({
   /** the button's icon, when it should not be the current option's */
   icon?: ReactNode;
   edge: Edge;
+  /** the bar this button sits in: its menu opens past the whole of it */
+  bar: RefObject<HTMLElement | null>;
   closeKey: string;
   palette: Palette;
   iconProps: { color: string; activeColor: string; activeBackground: string };
@@ -1240,7 +1364,7 @@ function ToolGroup<T extends string>({
         <IconButton
           onClick={() => {
             onPress();
-            setMenuAt(menuAt ? null : menuPosition(buttonRef.current!, edge));
+            setMenuAt(menuAt ? null : menuPosition(buttonRef.current!, bar.current!, edge));
           }}
           activated={active}
           icon={icon ?? shown.icon}
@@ -1334,17 +1458,22 @@ function ToolGroup<T extends string>({
 }
 
 /**
- * Where a group's menu opens: past the bar's outer edge, on the side away
- * from the screen edge the bar is docked to.
+ * Where a group's menu opens: just past the whole bar, which may be more
+ * than one line deep, on the side away from the screen edge it is docked to.
+ * Along the bar it lines up with its button, from whichever end keeps it on
+ * screen.
  */
-function menuPosition(button: HTMLElement, edge: Edge): CSSProperties {
-  const r = button.getBoundingClientRect();
-  // the bar's padding and border, plus a small gap
-  const gap = 14;
-  if (edge === "top") return { left: r.left, top: r.bottom + gap };
-  if (edge === "bottom") return { left: r.left, bottom: window.innerHeight - r.top + gap };
-  if (edge === "left") return { left: r.right + gap, top: r.top };
-  return { right: window.innerWidth - r.left + gap, top: r.top };
+function menuPosition(button: HTMLElement, bar: HTMLElement, edge: Edge): CSSProperties {
+  const [r, b] = [button.getBoundingClientRect(), bar.getBoundingClientRect()];
+  const gap = 5;
+  const along =
+    edge === "top" || edge === "bottom"
+      ? r.left + r.right < window.innerWidth ? { left: r.left } : { right: window.innerWidth - r.right }
+      : r.top + r.bottom < window.innerHeight ? { top: r.top } : { bottom: window.innerHeight - r.bottom };
+  if (edge === "top") return { ...along, top: b.bottom + gap };
+  if (edge === "bottom") return { ...along, bottom: window.innerHeight - b.top + gap };
+  if (edge === "left") return { ...along, left: b.right + gap };
+  return { ...along, right: window.innerWidth - b.left + gap };
 }
 
 

@@ -1,8 +1,12 @@
 import { DONE, THINKING_ROOM, type Adapter } from "../types";
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
+// a -latest alias names the newest of its family, so it's one of these too
+const latest = (model: string) => /^gemini-.*-latest$/.test(model);
 // 2.5 and later think by default, and the thinking counts against maxOutputTokens
-const thinks = (model: string) => /^gemini-(2\.5|[3-9])/.test(model);
+const thinks = (model: string) => /^gemini-(2\.5|[3-9])/.test(model) || latest(model);
+// 3 and later take a thinking level, and every one of them takes "low"
+const levelled = (model: string) => /^gemini-[3-9]/.test(model) || latest(model);
 const KEPT = new Set(["type", "format", "description", "nullable", "enum", "items", "properties", "required"]);
 
 /** Gemini accepts only part of JSON Schema; anything else makes it refuse the whole request. */
@@ -85,7 +89,10 @@ export const geminiAdapter: Adapter = {
           ],
         },
       ],
-      generationConfig: { maxOutputTokens: req.maxTokens + (thinks(model) ? THINKING_ROOM : 0) },
+      generationConfig: {
+        maxOutputTokens: req.maxTokens + (thinks(model) ? THINKING_ROOM : 0),
+        ...(levelled(model) && { thinkingConfig: { thinkingLevel: "low" } }),
+      },
       ...(req.tools?.length && {
         tools: [
           {

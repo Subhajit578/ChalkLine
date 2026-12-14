@@ -9,9 +9,10 @@ stopping at a checkpoint after each one.
 **Progress:** 6.0 ✓ · 6.1 ✓ · 6.2 ✓ · 6.3 ✓ · 6.4 ✓ · 6.5 ✓ · 6.6 ✓ ·
 6.7 ✓ · 6.8 ✓ · 6.9 ✓, all built on 2026-12-13 and tested with the mock:
 API 235 tests, web 108, backend-common 10, common 8, smoke 146 of 146, the
-build, and the app in the browser. Still to do: the real-model checks
-below, with your keys. Where the build differs from this plan is in "As
-built" at the end.
+build, and the app in the browser. The real-model checks below were run
+twice on OpenAI on 2026-12-13 and passed both times, and on Gemini's free
+tier on 2026-12-14, where they pass after two fixes. Where the build
+differs from this plan is in "As built" at the end.
 
 Today the dashboard's search box only looks at board names and owners. You
 can't ask "which board was it where we talked about rate limiting?". After
@@ -1099,7 +1100,8 @@ junk under every search. The two models need different numbers.
 
 The Gemini run also settles three things its docs left open: the raw shape
 of the `batchEmbedContents` reply, whether 100 to a request is allowed,
-and the exact name of the size field.
+and the exact name of the size field. (It did, on 2026-12-14: see "As
+built".)
 
 ## Docs needed
 
@@ -1145,7 +1147,8 @@ both. LocalStack only for the image check.
 - **The breaker counts a query over 4 seconds as a failure.** Hence boards
   are read one at a time.
 - **Gemini's docs leave three things open** (see the real-model checks).
-  Until your first run, its fixture is written by hand.
+  Until your first run, its fixture is written by hand. (The run of
+  2026-12-14 found the fixture right.)
 
 ## Left out
 
@@ -1211,7 +1214,8 @@ each is in AISuperpower.md, Phase 6.
 - **6.5, Gemini's size field** is sent as `output_dimensionality` beside
   the content, as the guide's example for this model writes it. The
   reference's schema names it differently. Your first Gemini search
-  settles it.
+  settles it. (It did: Google accepts it as sent, and 768 numbers come
+  back.)
 - **6.6, words and meaning run side by side**, not one after the other,
   so the word query never waits on a provider. The question reaches the
   limiter before this search's own batches.
@@ -1237,3 +1241,25 @@ each is in AISuperpower.md, Phase 6.
   already finished, so nothing depends on which happens first.
 - **Totals:** smoke 130 → 146, the 16 the plan counted; API tests
   196 → 235, web 105 → 108, backend-common 9 → 10.
+- **The real-model runs (2026-12-13).** OpenAI passed every row on two
+  accounts. Its floor is 0.35: set by the first run's scores, and held by
+  the second's (intended matches 0.393 and up, unrelated pieces 0.331 and
+  down, over 18 searches and 135 pieces). The second run found one place
+  where the build had left this plan, now fixed: a row found by meaning
+  alone marked whichever searched word happened to be in it, where 6.6
+  says it shows the piece's opening with nothing marked
+  (`resultSnippet` in `match.ts`). The scores and the story are in
+  AISuperpower.md, "The second Phase 6 run".
+- **The Gemini run (2026-12-14), on Google's free tier.** Every row
+  passes, after two fixes. The request and the reply were right as
+  written. But 100 pieces a request never got through: the free tier
+  takes 100 texts a minute and counts the question, so only 6 of 206
+  pieces were ever read. Gemini's pieces now go 30 a request
+  (`SMALLER_BATCH` in `meaning.ts`), and a free key reads about 90 a
+  minute. Its floor went from the 0.3 guess, which let every board
+  through, to 0.66: over 35 searches of 28 boards (208 pieces) the best
+  right piece of 21 intended questions scored 0.669 and up, and 11
+  unrelated questions 0.623 and down. Gemini's scores sit close
+  together, so typed nonsense can still pass (`asdf jkl`, 0.682, against
+  notes of a few short words). The story is in AISuperpower.md, "The
+  Gemini run (2026-12-14)", entries 27 and 28.

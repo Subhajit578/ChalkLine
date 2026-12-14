@@ -78,9 +78,25 @@ function refusal(name: string, status: number, code?: unknown, rejected?: string
   if (typeof code === "string" && code.endsWith("_spend_limit_exceeded")) {
     return new ProviderError(`${name} says this key has reached a spend limit - raise it in your ${name} settings, or use another key`, 402);
   }
+  // Gemini's free tier: a model it leaves out, and a day's allowance used up. Neither clears in a minute
+  if (code === "free_tier_excluded") {
+    return new ProviderError(`${name}'s free tier doesn't include this model - choose another in AI keys, or turn on billing for this key's project`, 402);
+  }
+  if (code === "free_tier_day") {
+    return new ProviderError(`${name}'s free limit for this model is used up for today - choose another model in AI keys, or try again tomorrow`, 429);
+  }
   if (status === 429) return new ProviderError(`${name} is rate limiting this key - try again shortly`, 429);
   if (status === 400 || status === 404) return new ProviderError(rejected ?? `${name} rejected the request - check the model chosen in AI keys`, 400);
   return new ProviderError(`${name} is having trouble (${status}) - try again`, 502);
+}
+
+/** Which free-tier limit a Gemini 429 names, from its quota ids: none at all for this model, or a day's. A minute's is an ordinary rate limit. */
+function freeTierLimit(body: any): string | undefined {
+  const details: any[] = Array.isArray(body?.error?.details) ? body.error.details : [];
+  const ids = details.flatMap((d) => (Array.isArray(d?.violations) ? d.violations : [])).map((v) => String(v?.quotaId ?? ""));
+  if (!ids.some((id) => id.endsWith("-FreeTier"))) return undefined;
+  if (/\blimit: 0\b/.test(String(body.error.message ?? ""))) return "free_tier_excluded";
+  return ids.some((id) => id.includes("PerDay")) ? "free_tier_day" : undefined;
 }
 
 /** Anything key-like in a refusal, masked or not: the value OpenAI repeats back, or what looks like an OpenAI, Anthropic or Gemini key. */
@@ -125,7 +141,8 @@ async function open(provider: Provider, req: HttpRequest, opts: SendOptions) {
       opts.onRefusal?.(res.status, body);
       // Gemini's code repeats the status; why (API_KEY_INVALID for a bad key) is a reason in its details
       const reason = Array.isArray(body?.error?.details) ? body.error.details.find((d: { reason?: unknown } | null) => d?.reason)?.reason : undefined;
-      throw refusal(name, res.status, reason ?? body?.error?.code, opts.rejected);
+      const limit = res.status === 429 ? freeTierLimit(body) : undefined;
+      throw refusal(name, res.status, limit ?? reason ?? body?.error?.code, opts.rejected);
     }
     return { res, stopped };
   }

@@ -2,21 +2,22 @@ import { Router, type RequestHandler, type Response } from "express";
 import type { z } from "zod";
 import { prismaClient } from "@repo/db-package/client";
 import { mintGeneration } from "@repo/backend-common/generation";
-import { AiAnnotateSchema, AiBrainstormSchema, AiDrawSchema, AiTidySchema, AiTitleSchema, AiWordsSchema, type BoardDigest } from "@repo/common/types";
+import { AiAnnotateSchema, AiBrainstormSchema, AiDrawSchema, AiHandwritingSchema, AiTidySchema, AiTitleSchema, AiWordsSchema, type BoardDigest } from "@repo/common/types";
 import { isLoggedIn } from "../middleware";
 import { canSee, markKeyUsed, resolveModel } from "./keys";
 import { createLLM, validateToolCalls } from "./llm";
 import { ProviderError } from "./providers";
 import { allConnected, annotateShapes, DRAW_TOOLS, NOTE_TOOLS, toShapes, type NewShape } from "./drawTools";
 import { ANNOTATE_TOOLS, annotatePrompt, MAX_PARTS, MAX_UNNAMED_PARTS, toParts } from "./annotateTool";
+import { HANDWRITING_TOOLS, handwritingPrompt, readNotes, toTexts } from "./handwriting";
 import { readDimensions, sniffImageType } from "../imageSize";
 import { TIDY_TOOLS } from "./tidyTools";
-import { ANNOTATE_SYSTEM, BRAINSTORM_SYSTEM, DRAW_SYSTEM, SPELLING_SYSTEM, TIDY_SYSTEM, TITLE_SYSTEM, TRANSLATE_SYSTEM, brainstormPrompt, tidyPrompt } from "./prompts";
+import { ANNOTATE_SYSTEM, BRAINSTORM_SYSTEM, DRAW_SYSTEM, HANDWRITING_SYSTEM, SPELLING_SYSTEM, TIDY_SYSTEM, TITLE_SYSTEM, TRANSLATE_SYSTEM, brainstormPrompt, tidyPrompt } from "./prompts";
 import { filterChanges, runBatches, WORD_TOOLS, WORDS_DEADLINE_MS, wordsPrompt } from "./wordTools";
 import { cleanTitle, nextFree, TITLE_TOOLS, TITLE_TRIES } from "./titleTool";
 import { boardText, withoutRefs } from "./boardText";
 import { boardDescriptions } from "./describe";
-import type { Generation, GenerateRequest, Tool } from "./types";
+import type { Generation, GenerateRequest, ImageInput, Tool } from "./types";
 
 const MOCK_PAUSE_MS = 1500;
 const MODEL_SAID_MAX = 300;
@@ -94,10 +95,27 @@ export function sendShapes(res: Response, owner: string, roomId: string, shapes:
 const VISION_EDGE = 1568;
 const VISION_TILES = 1568;
 
-export function aiRoutes(limiter: RequestHandler): Router {
+/** A picture the browser sent for a model to look at: its type and size, or why it can't be used (`to`: what it was for). */
+function pictureOf(base64: string, to: string): { mediaType: string; size: { width: number; height: number } } | { refused: string } {
+  const bytes = Buffer.from(base64, "base64");
+  const mediaType = sniffImageType(bytes);
+  const size = readDimensions(bytes);
+  if (!mediaType || !size) return { refused: "That isn't an image ChalkLine can read" };
+  const tooLarge = Math.max(size.width, size.height) > VISION_EDGE || Math.ceil(size.width / 28) * Math.ceil(size.height / 28) > VISION_TILES;
+  return tooLarge ? { refused: `That copy of the image is too large to ${to}` } : { mediaType, size };
+}
+
+/** The caller's default model, when it can be shown an image. */
+async function seeingModel(userId: string) {
+  const target = await resolveModel(userId);
+  if (!canSee(target.provider, target.model)) throw new ProviderError("That model can't see images - choose another in AI keys", 400);
+  return target;
+}
+
+export function aiRoutes(limits: RequestHandler[]): Router {
   const router = Router();
 
-  router.post("/ai/draw", isLoggedIn, limiter, async (req, res) => {
+  router.post("/ai/draw", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiDrawSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt } = parsed.data;
@@ -111,7 +129,7 @@ export function aiRoutes(limiter: RequestHandler): Router {
   });
 
   // the one Draw-tab request that reads the board; its model can only put up notes
-  router.post("/ai/brainstorm", isLoggedIn, limiter, async (req, res) => {
+  router.post("/ai/brainstorm", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiBrainstormSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt, board } = parsed.data;
@@ -126,22 +144,17 @@ export function aiRoutes(limiter: RequestHandler): Router {
   });
 
   // labels for an image's parts, beside it; the browser sends a copy small enough that boxes come back in its pixels
-  router.post("/ai/annotate", isLoggedIn, limiter, async (req, res) => {
+  router.post("/ai/annotate", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiAnnotateSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
-    const { roomId, prompt, image, box } = parsed.data;
+    const { roomId, prompt, image, box, taken } = parsed.data;
     const userId = req.userId!;
-    const bytes = Buffer.from(image, "base64");
-    const mediaType = sniffImageType(bytes);
-    const size = readDimensions(bytes);
-    if (!mediaType || !size) return res.status(400).send({ message: "That isn't an image ChalkLine can read" });
-    if (Math.max(size.width, size.height) > VISION_EDGE || Math.ceil(size.width / 28) * Math.ceil(size.height / 28) > VISION_TILES) {
-      return res.status(400).send({ message: "That copy of the image is too large to annotate" });
-    }
+    const picture = pictureOf(image, "annotate");
+    if ("refused" in picture) return res.status(400).send({ message: picture.refused });
+    const { mediaType, size } = picture;
     await run(res, "annotate that image", async (signal) => {
       if (!(await isOnBoard(userId, roomId))) return res.status(404).send({ message: "Invalid Room Id" });
-      const target = await resolveModel(userId);
-      if (!canSee(target.provider, target.model)) throw new ProviderError("That model can't see images - choose another in AI keys", 400);
+      const target = await seeingModel(userId);
       const request = {
         system: ANNOTATE_SYSTEM,
         prompt: annotatePrompt(target.provider, size, prompt),
@@ -153,13 +166,36 @@ export function aiRoutes(limiter: RequestHandler): Router {
       };
       const answer = await ask(userId, request, target);
       const parts = toParts(validateToolCalls(ANNOTATE_TOOLS, answer.toolCalls).valid, target.provider, size, prompt ? MAX_PARTS : MAX_UNNAMED_PARTS);
-      const shapes = annotateShapes(box, parts);
+      const shapes = annotateShapes(box, parts, taken);
       if (!shapes.length) return res.status(422).send({ message: nothingDone(answer.text, "The model didn't label anything - try a different model in AI keys") });
       return sendShapes(res, userId, roomId, shapes, { diagram: "annotations", anchored: true, usage: answer.usage });
     });
   });
 
-  router.post("/ai/tidy", isLoggedIn, limiter, async (req, res) => {
+  // handwriting typed out: each note arrives as a picture of its strokes alone, and the model can only answer with words
+  router.post("/ai/handwriting", isLoggedIn, ...limits, async (req, res) => {
+    const parsed = AiHandwritingSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
+    const { roomId, notes } = parsed.data;
+    const userId = req.userId!;
+    const images: ImageInput[] = [];
+    for (const note of notes) {
+      const picture = pictureOf(note.image, "read");
+      if ("refused" in picture) return res.status(400).send({ message: picture.refused });
+      images.push({ mediaType: picture.mediaType, base64: note.image, detail: "high" });
+    }
+    await run(res, "read that handwriting", async (signal) => {
+      if (!(await isOnBoard(userId, roomId))) return res.status(404).send({ message: "Invalid Room Id" });
+      const target = await seeingModel(userId);
+      const request = { system: HANDWRITING_SYSTEM, prompt: handwritingPrompt(notes.length), images, tools: HANDWRITING_TOOLS, maxTokens: 4096, signal, finished: () => true };
+      const answer = await ask(userId, request, target);
+      const { shapes, read } = toTexts(notes, readNotes(validateToolCalls(HANDWRITING_TOOLS, answer.toolCalls).valid, notes.length));
+      if (!shapes.length) return res.status(422).send({ message: nothingDone(answer.text, "The model found no words in that handwriting") });
+      return sendShapes(res, userId, roomId, shapes, { diagram: "handwriting", read, usage: answer.usage });
+    });
+  });
+
+  router.post("/ai/tidy", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiTidySchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt, boxes } = parsed.data;
@@ -176,7 +212,7 @@ export function aiRoutes(limiter: RequestHandler): Router {
     });
   });
 
-  router.post("/ai/words", isLoggedIn, limiter, async (req, res) => {
+  router.post("/ai/words", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiWordsSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, mode, language, items } = parsed.data;
@@ -198,7 +234,7 @@ export function aiRoutes(limiter: RequestHandler): Router {
     });
   });
 
-  router.post("/ai/title", isLoggedIn, limiter, async (req, res) => {
+  router.post("/ai/title", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiTitleSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, board } = parsed.data;

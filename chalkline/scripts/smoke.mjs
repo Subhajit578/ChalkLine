@@ -23,8 +23,23 @@ function check(name, ok, detail = "") {
   if (!ok) failures++;
 }
 const show = (value) => JSON.stringify(value)?.slice(0, 160);
+// Every AI request here comes from one address, which may make 60 a minute. Rather than raise that for this
+// run, it sends at most 40 in any minute: a request waits until the one 40 before it is a minute old.
+const AI_A_MINUTE = 40;
+const aiAt = [];
+/** Waits until `n` AI requests can go out together, and counts them as sent. */
+async function room(n = 1) {
+  const wait = (aiAt.at(n - 1 - AI_A_MINUTE) ?? 0) + 60_000 - Date.now();
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  for (let i = 0; i < n; i++) aiAt.push(Date.now());
+}
 
-async function api(method, path, { token, body } = {}) {
+async function api(method, path, options) {
+  if (method === "POST" && /^\/ai\/(?!keys)/.test(path)) await room();
+  return send(method, path, options);
+}
+
+async function send(method, path, { token, body } = {}) {
   const res = await fetch(API + path, {
     method,
     headers: {
@@ -495,6 +510,7 @@ async function main() {
     r = await askD({ board: { ...board, words: Array.from({ length: 100 }, () => ({ text: "x".repeat(300) })) } });
     check("ask: a board past the size limit is refused", r.status === 400 && /too big/.test(r.data?.message), show(r));
     const stopper = new AbortController();
+    await room();
     const stopped = await fetch(`${API}/ai/ask`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${D}` },
@@ -574,6 +590,21 @@ async function main() {
     check("words: translating changes every item", r.status === 200 && r.data?.changes?.map((c) => `${c.id}=${c.text}`).join() === "x1=[Spanish] Cart,x2=[Spanish] Pay", show(r));
     r = await api("POST", "/ai/words", { token: B, body: { roomId: roomR, mode: "spelling", items: [{ id: "a", text: "teh" }] } });
     check("words: someone not on the board gets a 404", r.status === 404, show(r));
+
+    /* ── AI limits: two at once ─────────────────────────────────────── */
+    // The mock takes a second and a half, so three sent together overlap. They go out through send, once
+    // there is room for all three: api could hold one of them back.
+    const drawR = (how = api) => how("POST", "/ai/draw", { token: R, body: { roomId: roomR, prompt: "Client and API, connected" } });
+    await room(3);
+    const together = await Promise.all([drawR(send), drawR(send), drawR(send)]);
+    const waiting = together.filter((res) => res.status === 429);
+    check(
+      "ai limits: of three requests sent together, two run and the third is told to wait for one",
+      together.filter((res) => res.status === 200).length === 2 && waiting.length === 1 && /still running/.test(waiting[0]?.data?.message),
+      show(together.map((res) => [res.status, res.data?.message]))
+    );
+    r = await drawR();
+    check("ai limits: once they have finished, the next request runs", r.status === 200, show(r));
 
     /* ── "asking the AI" badge ──────────────────────────────────────── */
     const busyCount = (n) => (m) => m.type === "ai_busy" && m.userIds?.length === n;
@@ -889,6 +920,50 @@ async function main() {
     const notOnE = await annotate(B);
     const tooBig = await annotate(E, "A".repeat(3_200_000));
     check("annotate: someone not on the board gets a 404, a body over 3 MB a 413", notOnE.status === 404 && tooBig.status === 413, show([notOnE.status, tooBig.status]));
+
+    /* ── handwriting to text ────────────────────────────────────────── */
+    // three notes as the browser sends them: a picture of each (any image does for the mock), where it is and its colour
+    const noteAt = (x, y, height, color) => ({ image: png.toString("base64"), box: { x, y, width: 200, height }, color });
+    const handwriting = (token, notes) => api("POST", "/ai/handwriting", { token, body: { roomId: roomE, notes } });
+    r = await handwriting(E, [noteAt(40.4, 900.6, 50, "blue"), noteAt(400, 900, 150, "red"), noteAt(800, 900, 40, "ink")]);
+    const typed = r.data?.shapes ?? [];
+    check(
+      "handwriting: of three notes the mock reads two, which come back as text at their notes' corners, in their colour and as tall as the writing",
+      r.status === 200 && r.data?.diagram === "handwriting" && String(r.data?.read) === "0,1" && typeof r.data?.ticket === "string" && typed.every((s) => s.type === "text") &&
+        JSON.stringify(typed.map((s) => [s.data.x, s.data.y, s.data.text, s.data.fontSize, s.data.color])) === JSON.stringify([[40, 901, "Mock note 1", 40, "blue"], [400, 900, "Mock note 2", 72, "red"]]),
+      show(r)
+    );
+    if (typed.length === 2) {
+      const h = sock();
+      await h.authed(E);
+      h.send({ type: "join_room", roomId: roomE });
+      await h.next(is("joined"));
+      typed.forEach((s, i) => h.send({ type: "shape", roomId: roomE, id: s.id, shape: { type: s.type, data: s.data }, ticket: r.data.ticket, seq: i + 1 }));
+      await h.next((m) => m.type === "ack" && m.seq === 2);
+      const listE = (await api("GET", `/people/${roomE}`, { token: E })).data?.people ?? [];
+      check("handwriting: placed with their ticket, the texts are credited to ChalkLine AI", listE.find((p) => p.username === "ChalkLine AI")?.shapes === 2, show(listE));
+    }
+    // B for what is refused before the board is looked up: E's AI requests are near a minute's limit
+    const nineNotes = await handwriting(B, Array.from({ length: 9 }, () => noteAt(0, 0, 50, "ink")));
+    const notAPicture = await handwriting(B, [{ ...noteAt(0, 0, 50, "ink"), image: "AAAA" }]);
+    const notOnNotes = await handwriting(B, [noteAt(0, 0, 50, "ink")]);
+    // a model the capability check found can't see (mock-blind in capabilities.json) is refused before any call
+    await api("PATCH", `/ai/keys/${keyE?.id}`, { token: E, body: { defaultModel: "mock-blind" } });
+    const blind = await handwriting(E, [noteAt(0, 0, 50, "ink")]);
+    await api("PATCH", `/ai/keys/${keyE?.id}`, { token: E, body: { defaultModel: "mock-large" } });
+    check(
+      "handwriting: nine notes or something that isn't a picture is a 400, someone not on the board gets a 404, and a model that can't see is told so",
+      nineNotes.status === 400 && /At most 8/.test(nineNotes.data?.message) && notAPicture.status === 400 && notOnNotes.status === 404 &&
+        blind.status === 400 && /can't see images/.test(blind.data?.message),
+      show([nineNotes, notAPicture.status, notOnNotes.status, blind])
+    );
+
+    // room() did its job (a second's leeway for the timer)
+    check(
+      "ai limits: this run kept to 40 AI requests in any minute, clear of the 60 one address may make",
+      aiAt.every((from, i) => (aiAt[i + AI_A_MINUTE] ?? Infinity) - from > 59_000),
+      show(aiAt.map((at) => Math.round((at - aiAt[0]) / 1000)))
+    );
 
     /* ── search across boards ───────────────────────────────────────── */
     {

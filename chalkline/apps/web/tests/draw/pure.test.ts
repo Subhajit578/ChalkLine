@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "../../draw/routing.ts";
 import { isDrawable } from "../../draw/shapeGuard.ts";
 import { rankPeople } from "../../draw/people.ts";
-import { clearOfToolbar, clearSpot, dockSpot, freeArea } from "../../draw/placement.ts";
+import { ANNOTATE_TAKEN, clearOfToolbar, clearSpot, dockSpot, freeArea, takenNear } from "../../draw/placement.ts";
 import { popLive } from "../../draw/generations.ts";
+import type { Shape } from "../../draw/Game";
 import { isIdentity, MIN_GAP, tidy, type Box, type Resize, type TidyOp } from "../../draw/tidy.ts";
 
 test("simplifyStroke drops points on a straight run and keeps the ends", () => {
@@ -131,7 +132,7 @@ test("undo takes back the newest generation still on the board", () => {
   assert.deepEqual(first.stack.map((g) => g.id), ["g1"]);
   assert.equal(first.id, "g2", "named, so the panel can tell it is still its own drawing");
   assert.deepEqual(popLive(first.stack, (id) => live.has(id)).ids, ["a"]);
-  assert.deepEqual(popLive([], () => true), { stack: [], id: null, ids: [], restore: [] });
+  assert.deepEqual(popLive([], () => true), { stack: [], id: null, ids: [], restore: [], removed: [] });
   assert.equal(stack.length, 3, "the input stack is left alone");
 });
 
@@ -143,8 +144,24 @@ test("undo puts tidied shapes back, and still deletes what an earlier drawing ma
   ];
   const live = new Set(["a", "b"]);
   const first = popLive(stack, (id) => live.has(id));
-  assert.deepEqual(first, { stack: [stack[0]], id: "tidy", ids: [], restore: [moved] });
+  assert.deepEqual(first, { stack: [stack[0]], id: "tidy", ids: [], restore: [moved], removed: [] });
   assert.deepEqual(popLive(first.stack, (id) => live.has(id)).ids, ["a", "b"]);
+});
+
+test("undo of handwriting typed out deletes its text and gives back the strokes it took off, unless the text is all gone", () => {
+  const strokes: Shape[] = [
+    { type: "pencil", id: "s1", color: "ink", points: [{ x: 0, y: 0 }, { x: 5, y: 9 }] },
+    { type: "pencil", id: "s2", color: "ink", points: [{ x: 8, y: 0 }, { x: 12, y: 9 }] },
+  ];
+  const stack = [
+    { id: "draw", shapeIds: ["a"] },
+    { id: "typed", shapeIds: ["t1", "t2"], removed: [...strokes] },
+  ];
+  // one of its two texts was deleted by hand: the other goes, and every stroke comes back
+  const first = popLive(stack, (id) => ["a", "t2"].includes(id));
+  assert.deepEqual(first, { stack: [stack[0]], id: "typed", ids: ["t2"], restore: [], removed: [...strokes] });
+  // both deleted by hand: the action is dropped like any other with nothing left, and the undo takes back the drawing before it
+  assert.deepEqual(popLive(stack, (id) => id === "a"), { stack: [], id: "draw", ids: ["a"], restore: [], removed: [] });
 });
 
 const box = (left: number, top: number, width: number, height: number): Box => ({ left, top, right: left + width, bottom: top + height });
@@ -196,6 +213,23 @@ test("tidy applies operations in order", () => {
   const items = [item(box(0, 0, 50, 50)), item(box(300, 100, 100, 100))];
   const changes = tidy(items, [op("match_size", { dimension: "both", to: "largest" }), op("align", { edge: "top" })]);
   assert.deepEqual(changes.map((c) => [c.sx, c.sy, c.dx, c.dy]), [[2, 2, 0, 0], [1, 1, 0, -100]]);
+});
+
+test("takenNear: what is around an image, the nearest first, never a frame around it, never a box of no size", () => {
+  const image = { left: 0, top: 0, right: 400, bottom: 300 };
+  const beside = { left: 460, top: 0, right: 860, bottom: 300 };
+  const far = { left: 5000, top: 0, right: 5100, bottom: 100 };
+  const frame = { left: -50, top: -50, right: 450, bottom: 350 };
+  // a level line has no height, and the server refuses a box without any
+  const level = { left: -300, top: 100, right: -100, bottom: 100 };
+  assert.deepEqual(takenNear(image, [far, level, frame, beside]), [
+    { x: 460, y: 0, width: 400, height: 300 },
+    { x: -300, y: 100, width: 200, height: 1 },
+  ]);
+  const many = Array.from({ length: 300 }, (_, i) => ({ left: 410 + i, top: 0, right: 420 + i, bottom: 10 }));
+  const kept = takenNear(image, [...many].reverse());
+  assert.equal(kept.length, ANNOTATE_TAKEN);
+  assert.equal(kept[0]!.x, 410);
 });
 
 test("clearSpot keeps a free centre, steps right past what is there, and past the last thing in its row when nothing near is free", () => {

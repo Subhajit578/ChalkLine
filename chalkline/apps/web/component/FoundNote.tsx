@@ -8,14 +8,28 @@ import { linkStyle } from "./PromptBox";
 /**
  * On a board opened from a search result: what was found stays highlighted
  * until this is dismissed. It sits above the "what changed" note, which
- * waits its turn for the board's one highlight.
+ * waits its turn for the board's one highlight. While `quiet` (the board is
+ * being read aloud) it gives the highlight and Esc up itself.
  */
-export function FoundNote({ game, ids, palette, onDismiss }: { game: Game; ids: ReadonlySet<string>; palette: Palette; onDismiss: () => void }) {
+export function FoundNote({
+  game,
+  ids,
+  palette,
+  onDismiss,
+  quiet,
+}: {
+  game: Game;
+  ids: ReadonlySet<string>;
+  palette: Palette;
+  onDismiss: () => void;
+  quiet: boolean;
+}) {
   useEffect(() => {
+    if (quiet) return;
     game.setHighlighted(ids);
     return () => game.setHighlighted(new Set());
-  }, [game, ids]);
-  useEscape(true, onDismiss);
+  }, [game, ids, quiet]);
+  useEscape(!quiet, onDismiss);
 
   return (
     <div role="status" style={noteStyle(palette)}>

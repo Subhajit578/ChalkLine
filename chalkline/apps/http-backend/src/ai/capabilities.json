@@ -16,5 +16,14 @@
     "vision": true,
     "strictArgs": false,
     "avgMs": 0
+  },
+  "mock:mock-blind": {
+    "checkedAt": "2026-12-13T00:00:00.000Z",
+    "text": true,
+    "tools": true,
+    "multiTools": true,
+    "vision": false,
+    "strictArgs": true,
+    "avgMs": 1
   }
 }

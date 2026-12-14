@@ -229,6 +229,19 @@ async function retryOnce(fn, again) {
   }
 }
 
+/**
+ * Runs `write`, and once more if it failed and `landed` finds nothing stored:
+ * a write can report a failure and be stored all the same. `landed` is handed
+ * the error. Only for writes that are safe to run twice.
+ */
+async function retryUnlessLanded(write, landed) {
+  try {
+    await write();
+  } catch (err) {
+    if (!(await landed(err))) await write();
+  }
+}
+
 const READS = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow", "findMany", "count", "aggregate", "groupBy"]);
 
 /** Whether a Prisma operation only reads. Raw SQL isn't in the list: a raw statement can write. */
@@ -238,6 +251,7 @@ module.exports = {
   CLOSED, OPEN, HALF_OPEN,
   DependencyError,
   retryOnce,
+  retryUnlessLanded,
   isRead,
   withTimeout,
   createLimiter,

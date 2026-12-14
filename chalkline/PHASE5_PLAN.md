@@ -8,9 +8,11 @@ checkpoint after each one.
 
 **Progress:** 5.1 ✓ · 5.2 ✓ · 5.3 ✓ · 5.4 ✓ · 5.5 ✓, all built on
 2026-12-13 and tested with the mock: API 196 tests, web 105, smoke 130 of
-130, the build, and the app in both themes. Still to do: the real-model
-checks below, with your keys. Where the build differs from this plan is in
-"As built" at the end; the write-up and every bug are in AISuperpower.md.
+130, the build, and the app in both themes. The real-model checks below
+passed on OpenAI and Claude the same day (`REAL_MODEL_TESTS.md`), and on
+Gemini's free tier on 2026-12-14, all but making an image: the free tier
+has no image model. Where the build differs from this plan is in "As
+built" at the end; the write-up and every bug are in AISuperpower.md.
 
 Today an image on a board is a blank to ChalkLine AI. Ask, Summarise,
 Critique and Brainstorm see only "1 image" in a count, and an arrow drawn

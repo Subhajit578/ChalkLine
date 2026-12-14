@@ -12,8 +12,11 @@ import { paintShapes } from "./scene";
 import { popLive, type Generation } from "./generations";
 import type { GenerationResult, TidyBox } from "./http";
 import { isIdentity, tidy, type Resize, type TidyOp } from "./tidy";
-import { clearSpot, freeArea, type Area } from "./placement";
+import { clearSpot, freeArea, takenNear, type Area } from "./placement";
 import { follow, followersOf, type Follower } from "./follow";
+import { isDoubleTap, pinch, TAP_SLOP, type Press } from "./gesture";
+import { recognise } from "./recognise";
+import { notesOf, type Note } from "./handwriting";
 import { diagramOf, type Diagram } from "./diagram";
 import { digestOf, type BoardDigest } from "./digest";
 import {
@@ -91,6 +94,22 @@ const MAX_BATCH_CHARS = 512 * 1024;
 
 /** Max messages held during a load before reloading instead. */
 const MAX_BACKLOG = 5000;
+
+/** Unsaved changes an Undo may add strokes to: under the 500 writes the socket server queues for a board (MAX_PENDING_WRITES). */
+const MAX_UNSAVED = 400;
+
+/** What the smart pencil says a stroke became, by shape type or rect kind. */
+const SNAP_NAMES: Record<string, string> = {
+  circle: "a circle",
+  rect: "a rectangle",
+  rhombus: "a rhombus",
+  triangle: "a triangle",
+  line: "a line",
+  arrow: "an arrow",
+};
+
+/** In development, what the smart pencil measured on each stroke: how a snap that went wrong gets understood. */
+const SNAP_LOG = process.env.NODE_ENV === "development" ? (line: string) => console.info("[smart pencil]", line) : undefined;
 
 /* ────────────────────────────────────────────────────────────────────────────
  * Types
@@ -263,6 +282,8 @@ export class Game {
   private currentStroke: Point[] = [];
   /** names the stroke being drawn, so receivers can drop their live copy */
   private currentStrokeId: string | null = null;
+  /** the smart pencil's latest shape and the stroke it was read from, for Undo */
+  private lastSnap: { shapeId: string; stroke: Shape } | null = null;
   /** where the eraser was on the previous move, so its path can be sampled */
   private lastErasePoint: Point | null = null;
   /** the cursor, tracked while the eraser is active so its reach can be drawn */
@@ -343,6 +364,20 @@ export class Game {
    * no drag is in progress.
    */
   private dragOriginals: Map<string, Shape> = new Map();
+
+  /* ── mouse, pen and touch ───────────────────────────────────────────── */
+  /** the one pointer driving the tool, or null when none is down */
+  private activePointer: number | null = null;
+  /** the press that pointer began with; kept after it lifts, as the last press says finger, pen or mouse */
+  private lastDown: PointerEvent | null = null;
+  /** a finger is down and nothing has been done about it yet: it may be the first of two */
+  private waiting = false;
+  /** fingers down on the canvas, by pointer id: where on screen each was last seen */
+  private touches: Map<number, Point> = new Map();
+  /** two fingers are panning and zooming; lasts until every finger has lifted */
+  private pinching = false;
+  /** the last press a finger or pen made, in case the next one makes it a double tap */
+  private lastTap: Press | null = null;
   /**
    * The lines and arrows the drag or resize in progress takes along: those
    * with an end on a box being moved. Read from the board when it starts;
@@ -440,7 +475,7 @@ export class Game {
   private onGenerationsChange: ((count: number) => void) | null = null;
 
   /** set by React; shows a message to the person. See setOnNotice. */
-  private onNotice: ((message: string, tone: "error" | "info" | "success") => void) | null = null;
+  private onNotice: ((message: string, tone: "error" | "info" | "success", action?: { label: string; run: () => void }) => void) | null = null;
 
   /** set by React; told each time the saved board has been loaded. See setOnLoaded. */
   private onLoaded: (() => void) | null = null;
@@ -480,12 +515,14 @@ export class Game {
   destroy() {
     this.destroyed = true;
     this.connection.detach();
-    this.canvas.removeEventListener("mousedown", this.mouseDownHandler);
+    this.canvas.removeEventListener("pointerdown", this.pointerDownHandler);
+    this.canvas.removeEventListener("mousedown", this.panGuard);
     this.canvas.removeEventListener("wheel", this.wheelHandler);
     window.removeEventListener("keydown", this.spaceKeyHandler);
     window.removeEventListener("keyup", this.spaceKeyHandler);
-    window.removeEventListener("mouseup", this.mouseUpHandler);
-    this.canvas.removeEventListener("mousemove", this.mouseMoveHandler);
+    window.removeEventListener("pointerup", this.pointerUpHandler);
+    window.removeEventListener("pointercancel", this.pointerUpHandler);
+    this.canvas.removeEventListener("pointermove", this.pointerMoveHandler);
     this.canvas.removeEventListener("dblclick", this.dblClickHandler);
     window.removeEventListener("keydown", this.keyboardHandler)
     document.fonts.removeEventListener("loadingdone", this.fontsLoaded);
@@ -549,7 +586,7 @@ export class Game {
    *
    * Without it these only reach the console, where nobody is looking.
    */
-  setOnNotice(cb: (message: string, tone: "error" | "info" | "success") => void) {
+  setOnNotice(cb: (message: string, tone: "error" | "info" | "success", action?: { label: string; run: () => void }) => void) {
     this.onNotice = cb;
   }
 
@@ -741,17 +778,64 @@ export class Game {
     return { count: after.length, undoId };
   }
 
+  /** Whether the selection holds handwriting: any pencil stroke. */
+  hasHandwriting(): boolean {
+    return this.selectedShapes().some((s) => s.type === "pencil");
+  }
+
+  /** The selected pencil strokes as notes, in reading order, for Handwriting to text. */
+  handwritingNotes(): Note[] {
+    return notesOf(this.selectedShapes(), boundsOf);
+  }
+
+  /**
+   * Put the text read from handwriting where its notes were and take those
+   * notes' strokes off the board, for everyone. `read[i]` says which of
+   * `notes` shape i was read from. A note whose strokes changed or went while
+   * the model was reading is left alone: shapes are never changed in place,
+   * so the same objects still on the board means untouched. Returns how many
+   * notes became text, and the id the AI panel's Undo takes back.
+   */
+  applyHandwriting({ generationId, ticket, shapes, read }: GenerationResult & { read: number[] }, notes: Note[]): { count: number; undoId: string | null } {
+    const onBoard = new Set(this.existingShapes);
+    const texts: Shape[] = [];
+    const strokes: Shape[] = [];
+    shapes.forEach((shape, i) => {
+      const note = notes[read[i]!];
+      if (!note || this.shapeIds.has(shape.id) || !note.strokes.every((s) => onBoard.has(s))) return;
+      texts.push(shape);
+      strokes.push(...note.strokes);
+    });
+    if (texts.length === 0) return { count: 0, undoId: null };
+    for (const text of texts) this.commitShape(text, ticket);
+    this.deleteShapes(strokes.map((s) => s.id));
+    this.setGenerations([...this.generations, { id: generationId, shapeIds: texts.map((s) => s.id), removed: strokes }]);
+    return { count: texts.length, undoId: generationId };
+  }
+
   /** Tell the room this tab is (or stopped) waiting on the AI. */
   setAiBusy(busy: boolean) {
     this.connection.send({ type: "ai_status", roomId: this.roomId, busy });
   }
 
-  /** Take back the newest AI action, for everyone in the room: delete what it drew, or put back what it moved. */
-  undoLastGeneration() {
-    const { stack, ids, restore } = popLive(this.generations, (id) => this.shapeIds.has(id));
+  /**
+   * Take back the newest AI action, for everyone in the room: delete what it
+   * drew, put back what it moved, and bring back what it took off. False when
+   * it has to wait: strokes go back as a message and a write each, and the
+   * socket server queues only so many writes a board.
+   */
+  undoLastGeneration(): boolean {
+    const { stack, ids, restore, removed } = popLive(this.generations, (id) => this.shapeIds.has(id));
+    if (removed.length > 0 && this.connection.unsent().length + removed.length > MAX_UNSAVED) {
+      this.notify("Still saving earlier changes - try Undo again in a moment", "info");
+      return false;
+    }
     this.setGenerations(stack);
     this.deleteShapes(ids);
     this.updateShapes(restore);
+    // under new ids: a deleted id is never reused, so a late resend of the delete can't take these away again
+    for (const shape of removed) this.commitShape({ ...shape, id: newId() });
+    return true;
   }
 
   /** Whether this action is the one an undo would take back: the newest with anything left on the board. */
@@ -761,9 +845,7 @@ export class Game {
 
   /** The AI panel's Undo: only the action its message is about, and only while that is still the newest. */
   undoGeneration(id: string): boolean {
-    if (!this.canUndoGeneration(id)) return false;
-    this.undoLastGeneration();
-    return true;
+    return this.canUndoGeneration(id) && this.undoLastGeneration();
   }
 
   /** Let React follow the camera, for a zoom readout and a reset control. */
@@ -1006,14 +1088,16 @@ export class Game {
     return this.existingShapes.filter((shape) => this.selectedIds.has(shape.id));
   }
 
-  /** The one image selected, where it is and its picture, for Annotate…; null when that isn't the selection or it can't load. */
-  async annotateTarget(): Promise<{ id: string; box: { x: number; y: number; width: number; height: number }; bitmap: ImageBitmap } | null> {
+  /** The one image selected, where it is, what else is near it and its picture, for Annotate…; null when that isn't the selection or it can't load. */
+  async annotateTarget(): Promise<{ id: string; box: { x: number; y: number; width: number; height: number }; taken: ReturnType<typeof takenNear>; bitmap: ImageBitmap } | null> {
     const image = this.selectedImage();
     if (!image) return null;
     await this.ensureImage(image.hash);
     const bitmap = this.images.get(image.hash);
+    if (!(bitmap instanceof ImageBitmap)) return null;
     const b = boundsOf(image);
-    return bitmap instanceof ImageBitmap ? { id: image.id, box: { x: b.left, y: b.top, width: b.right - b.left, height: b.bottom - b.top }, bitmap } : null;
+    const taken = takenNear(b, this.existingShapes.filter((s) => s.id !== image.id).map(boundsOf));
+    return { id: image.id, box: { x: b.left, y: b.top, width: b.right - b.left, height: b.bottom - b.top }, taken, bitmap };
   }
 
   /** The image selected, when the selection is exactly one image. */
@@ -1039,6 +1123,17 @@ export class Game {
     this.requestPaint();
   }
 
+  /**
+   * Bring these shapes into view where they don't already show: the camera
+   * moves to them, and zooms out only if they wouldn't fit. Never under a
+   * press or a pinch, where the board would slide from under the pointer.
+   */
+  reveal(ids: ReadonlySet<string>) {
+    if (this.activePointer !== null || this.touches.size > 0) return;
+    const box = boundsUnion(this.existingShapes.filter((s) => ids.has(s.id)));
+    if (box) this.bringIntoView(box, freeArea(this.screenSize(), []));
+  }
+
   /** Frame these shapes, as zoomToFit frames the board. False, having said so, when none of them are on the board. */
   zoomToShapes(ids: ReadonlySet<string>): boolean {
     const bounds = boundsUnion(this.existingShapes.filter((s) => ids.has(s.id)));
@@ -1049,6 +1144,11 @@ export class Game {
     const next = cameraFitting(bounds, this.screenSize());
     if (next) this.setCamera(next);
     return true;
+  }
+
+  /** Every shape in paint order, to read and never to change; null until the board has loaded. */
+  shapes(): readonly Shape[] | null {
+    return this.everLoaded ? this.existingShapes : null;
   }
 
   /** How many shapes carry words: boxes and circles with a label, and text. Auto-title waits for a few. */
@@ -1395,7 +1495,7 @@ export class Game {
     } else if (this.selectedTool === "circle" || this.selectedTool === "sphere") {
       const { centerX, centerY, radius } = circleFromDrag(from, to);
       this.renderer.circle(centerX, centerY, radius, color, THEMES[this.theme].shade, this.circleKind());
-    } else if (this.selectedTool === "pencil" && this.currentStrokeId) {
+    } else if (this.drawsStroke() && this.currentStrokeId) {
       this.renderer.stroke(this.currentStroke, color);
     } else if (this.selectedTool === "line") {
       this.renderer.polyline([from, to], color);
@@ -1412,6 +1512,11 @@ export class Game {
 
   private circleKind(): "sphere" | undefined {
     return this.selectedTool === "sphere" ? "sphere" : undefined;
+  }
+
+  /** Whether the current tool draws freehand: the pencil, and the smart pencil until it lets go. */
+  private drawsStroke(): boolean {
+    return this.selectedTool === "pencil" || this.selectedTool === "smartPencil";
   }
 
   /** Points for the current arrow tool, or null for any other tool; the preview and the saved shape share it. */
@@ -2104,16 +2209,19 @@ export class Game {
   }
 
   initMouseHandlers() {
-    this.canvas.addEventListener("mousedown", this.mouseDownHandler);
+    // pointer events: one set for mouse, pen and touch
+    this.canvas.addEventListener("pointerdown", this.pointerDownHandler);
+    this.canvas.addEventListener("mousedown", this.panGuard);
     // not passive: this handler calls preventDefault on every event, and a
     // passive listener is forbidden from doing so
     this.canvas.addEventListener("wheel", this.wheelHandler, { passive: false });
     window.addEventListener("keydown", this.spaceKeyHandler);
     window.addEventListener("keyup", this.spaceKeyHandler);
-    // on window, not the canvas: a mouseup outside the viewport never reaches
-    // the canvas, which would leave a drag running with no button held
-    window.addEventListener("mouseup", this.mouseUpHandler);
-    this.canvas.addEventListener("mousemove", this.mouseMoveHandler);
+    // on window, not the canvas: a release outside the canvas must still end
+    // the drag, or it would run on with no button held
+    window.addEventListener("pointerup", this.pointerUpHandler);
+    window.addEventListener("pointercancel", this.pointerUpHandler);
+    this.canvas.addEventListener("pointermove", this.pointerMoveHandler);
     this.canvas.addEventListener("dblclick", this.dblClickHandler);
     window.addEventListener("keydown", this.keyboardHandler)
     // text in the web font paints as its fallback until the font arrives;
@@ -2197,6 +2305,163 @@ export class Game {
     if (hit) this.deleteShape(hit.id);
   }
 
+  /* ══════════════════════════════════════════════════════════════════════
+   * Which pointer may act. One at a time drives the tool, through the three
+   * handlers further down, which a mouse used to call directly. A second
+   * finger drops what the first began, and the two pan and zoom. A pen drops
+   * whatever a finger or the palm began, and takes over.
+   * ════════════════════════════════════════════════════════════════════ */
+
+  /** Whether the pointer in charge is a finger. */
+  private fingerActive(): boolean {
+    return this.activePointer !== null && this.touches.has(this.activePointer);
+  }
+
+  /** The first two fingers down, where they are on screen. */
+  private fingers(): [Point, Point] | null {
+    const [a, b] = this.touches.values();
+    return a && b ? [a, b] : null;
+  }
+
+  /** A grab distance in screen pixels as a world distance: doubled for a finger, which is blunter than a cursor. */
+  private grab(pixels: number): number {
+    return this.px(this.lastDown?.pointerType === "touch" ? pixels * 2 : pixels);
+  }
+
+  pointerDownHandler = (e: PointerEvent) => {
+    // the same pointer pressing again: its release never reached us
+    if (e.pointerId === this.activePointer) this.cancelGesture();
+
+    if (e.pointerType === "touch") {
+      // a first finger means no other is down, so any still held here was lost
+      if (e.isPrimary && this.touches.size > 0) {
+        if (this.fingerActive()) this.cancelGesture();
+        this.touches.clear();
+        this.pinching = false;
+      }
+      // a pen or a mouse is at work: fingers, and a resting palm, do nothing
+      if (this.activePointer !== null && !this.fingerActive()) return;
+      this.touches.set(e.pointerId, this.screenPointOf(e));
+      if (this.touches.size > 1) {
+        if (!this.pinching) this.cancelGesture();
+        this.pinching = true;
+        return;
+      }
+    } else {
+      // a pen outranks whatever a finger or the palm began; a mouse waits its turn
+      if (e.pointerType !== "pen" && this.activePointer !== null) return;
+      this.cancelGesture();
+      this.touches.clear();
+      this.pinching = false;
+    }
+
+    this.activePointer = e.pointerId;
+    this.lastDown = e;
+    try {
+      // so a drag that leaves the canvas keeps reporting
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // a scripted pointer has nothing to capture
+    }
+    // a finger may be the first of two, so its press waits until it moves or lifts
+    this.waiting = e.pointerType === "touch";
+    if (!this.waiting) this.mouseDownHandler(e);
+  };
+
+  pointerMoveHandler = (e: PointerEvent) => {
+    if (this.touches.has(e.pointerId)) {
+      const before = this.pinching ? this.fingers() : null;
+      this.touches.set(e.pointerId, this.screenPointOf(e));
+      if (this.pinching) {
+        const after = this.fingers();
+        if (before && after) this.setCamera(pinch(this.camera, before, after));
+        return;
+      }
+    }
+    if (this.activePointer === null) {
+      // nobody is in charge: a mouse or pen hovering gets its hints, a leftover finger nothing
+      if (e.pointerType !== "touch") this.mouseMoveHandler(e);
+      return;
+    }
+    if (e.pointerId !== this.activePointer) return;
+    if (this.waiting) {
+      const [from, to] = [this.screenPointOf(this.lastDown!), this.screenPointOf(e)];
+      if (Math.hypot(to.x - from.x, to.y - from.y) < TAP_SLOP) return;
+      this.waiting = false;
+      this.mouseDownHandler(this.lastDown!);
+    }
+    // a pen reports faster than the screen refreshes; a stroke takes every
+    // point, or a quick curve comes out as corners
+    const pieces = this.currentStrokeId && typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+    if (pieces.length > 1) for (const piece of pieces) this.mouseMoveHandler(piece);
+    else this.mouseMoveHandler(e);
+  };
+
+  /** A release, or the system taking the pointer away (pointercancel), which saves nothing. */
+  pointerUpHandler = (e: PointerEvent) => {
+    if (this.touches.delete(e.pointerId) && this.pinching) {
+      // a pinch lasts until every finger is up, so the last one down never starts drawing
+      this.pinching = this.touches.size > 0;
+      return;
+    }
+    if (e.pointerId !== this.activePointer) return;
+    if (e.type === "pointercancel") {
+      this.cancelGesture();
+      return;
+    }
+    const down = this.lastDown!;
+    const tapped = this.waiting;
+    this.activePointer = null;
+    this.waiting = false;
+    // a finger that never left its spot: press and release happen now, as one click where it landed
+    if (tapped) this.mouseDownHandler(down);
+    this.mouseUpHandler(tapped ? down : e);
+    if (down.pointerType === "mouse") return;
+
+    if (this.cursor) {
+      // no finger, no eraser ring
+      this.cursor = null;
+      this.requestPaint();
+    }
+    // browsers don't agree on sending dblclick for a finger or pen, so two taps are counted here
+    const press: Press = { from: this.screenPointOf(down), to: this.screenPointOf(e), start: down.timeStamp, end: e.timeStamp };
+    const double = this.lastTap !== null && isDoubleTap(this.lastTap, press);
+    this.lastTap = double ? null : press;
+    if (double) this.doubleAt(this.pointOf(down));
+  };
+
+  /**
+   * Drop what the pointer in charge began and save nothing: a second finger
+   * landed, a pen took over, or the system took the pointer away.
+   */
+  private cancelGesture() {
+    this.activePointer = null;
+    this.waiting = false;
+    this.panFrom = null;
+    this.clicked = false;
+    this.lastErasePoint = null;
+    this.marquee = null;
+    // a move or resize was only ever local: the shapes, their arrows and the arrows' words go back as they were
+    const originals = this.resizing?.originals ?? this.dragOriginals;
+    if (originals.size > 0) {
+      this.applyShapes([...originals.values(), ...this.followers.flatMap((f) => [f.shape, ...f.words])]);
+    }
+    this.dragOriginals = new Map();
+    this.resizing = null;
+    if (this.currentStrokeId) {
+      // said a second time, a stroke's start empties its preview on other screens
+      this.send({ type: "stroke_start", strokeId: this.currentStrokeId, color: this.currentColor, roomId: this.roomId });
+    }
+    this.endStroke();
+    this.canvas.style.cursor = this.spaceHeld ? "grab" : this.cursorForTool();
+    this.requestPaint();
+  }
+
+  /** Kept on mousedown, where preventDefault is known to stop a middle click's autoscroll. */
+  private panGuard = (e: MouseEvent) => {
+    if (e.button === 1 || this.spaceHeld || this.selectedTool === "hand") e.preventDefault();
+  };
+
   /**
    * Record where the drag began. Only the pencil does more than that: it is
    * the one tool that streams to other people while it is being drawn, so it
@@ -2208,7 +2473,6 @@ export class Game {
     // for the move tool to scroll is exactly what an infinite canvas is
     // meant to avoid.
     if (e.button === 1 || this.spaceHeld || this.selectedTool === "hand") {
-      e.preventDefault();
       this.panFrom = this.screenPointOf(e);
       this.canvas.style.cursor = "grabbing";
       return;
@@ -2240,7 +2504,7 @@ export class Game {
       // order is what decides which gesture you get.
       const selectionBox = this.selectionBounds();
       const handle = selectionBox
-          ? handleAt(selectionBox, this.pointOf(e), this.px(HANDLE_GRAB))
+          ? handleAt(selectionBox, this.pointOf(e), this.grab(HANDLE_GRAB))
           : null;
       if (selectionBox && handle) {
         const opposite = handlesOf(selectionBox).find(
@@ -2268,7 +2532,7 @@ export class Game {
       // outline first, then the inside: pressing in the middle of a rectangle
       // is a grab, not the start of a rubber band
       const hit =
-        hitTest(this.existingShapes, this.pointOf(e), this.px(SELECT_TOLERANCE)) ??
+        hitTest(this.existingShapes, this.pointOf(e), this.grab(SELECT_TOLERANCE)) ??
         hitTestInside(this.existingShapes, this.pointOf(e));
       // shift extends the selection; without it a click starts a new one
       const additive = e.shiftKey;
@@ -2302,7 +2566,7 @@ export class Game {
       }
       this.requestPaint();
     }
-    else if (this.selectedTool === "pencil") {
+    else if (this.drawsStroke()) {
       this.endStroke();
       this.currentStrokeId = newId();
       this.currentStroke = [this.pointOf(e)];
@@ -2329,8 +2593,13 @@ export class Game {
    * setOnTextRequest, and owns the editor itself.
    */
   dblClickHandler = (e: MouseEvent) => {
-    const at = this.pointOf(e);
+    // after a finger or pen, the two taps were already counted in pointerUpHandler
+    if (this.lastDown && this.lastDown.pointerType !== "mouse" && e.timeStamp - this.lastDown.timeStamp < 1000) return;
+    this.doubleAt(this.pointOf(e));
+  };
 
+  /** What a double click or a double tap does at a point of the board. */
+  private doubleAt(at: Point) {
     if (this.selectedTool === "text") {
       const texts = this.existingShapes.filter((s) => s.type === "text");
       const hit = hitTest(texts, at, 4);
@@ -2352,10 +2621,12 @@ export class Game {
     //
     // The eraser is excluded - its first click has already deleted whatever
     // was there, and selecting the next thing underneath would be a surprise.
-    if (this.selectedTool === "eraser") return;
+    // So are the pencils: each click has left a dot, and two quick taps are
+    // how a colon is written.
+    if (this.selectedTool === "eraser" || this.drawsStroke()) return;
 
     const hit =
-      hitTest(this.existingShapes, at, this.px(SELECT_TOLERANCE)) ??
+      hitTest(this.existingShapes, at, this.grab(SELECT_TOLERANCE)) ??
       hitTestInside(this.existingShapes, at);
     if (!hit) return;
 
@@ -2366,7 +2637,7 @@ export class Game {
     this.onToolChange?.("select");
     this.requestPaint();
     if (hit.type === "rect" || hit.type === "circle") this.editLabelOf(hit);
-  };
+  }
 
   /**
    * Commit the drag as a shape: add it locally for an instant result, then
@@ -2453,6 +2724,8 @@ export class Game {
     const start = this.dragStart();
     const end = this.pointOf(e);
     let shape: Shape | null = null;
+    // the stroke a smart pencil's shape was read from
+    let stroke: Shape | null = null;
 
     const rectKind = this.rectKind();
     const circleKind = this.circleKind();
@@ -2479,19 +2752,21 @@ export class Game {
         color: this.currentColor,
         ...(circleKind && { kind: circleKind }),
       };
-    } else if (selectedTool === "pencil") {
-      // a tap, not a stroke: drop it and leave nothing behind
-      if (this.currentStroke.length < 2) {
+    } else if (this.drawsStroke()) {
+      // no stroke began (the tool changed mid-press): nothing to keep
+      if (this.currentStroke.length === 0) {
         this.endStroke();
         return;
       }
+      // a tap is a dot. A stroke is stored with two ends, so a dot's one point is both
+      const drawn = this.currentStroke.length === 1 ? [this.currentStroke[0]!, this.currentStroke[0]!] : this.currentStroke;
       // Drop redundant points. Half-pixel tolerance keeps the same pixels;
       // it's loosened only if the stroke would exceed the server's point cap.
       let tolerance = this.px(0.5);
-      let points = simplifyStroke(this.currentStroke, tolerance);
+      let points = simplifyStroke(drawn, tolerance);
       while (points.length > MAX_POINTS) {
         tolerance *= 2;
-        points = simplifyStroke(this.currentStroke, tolerance);
+        points = simplifyStroke(drawn, tolerance);
       }
       shape = {
         id,
@@ -2499,6 +2774,12 @@ export class Game {
         points,
         color: this.currentColor,
       };
+      // the smart pencil saves what is clearly a shape as that shape, and keeps the stroke for Undo
+      const found = selectedTool === "smartPencil" ? recognise(drawn, this.px(1), SNAP_LOG) : null;
+      if (found) {
+        stroke = shape;
+        shape = { ...found, id: newId(), color: this.currentColor };
+      }
     } else if (selectedTool === "line") {
       // a click with no drag would store a zero-length shape: invisible, and
       // nearly impossible to erase later
@@ -2527,7 +2808,9 @@ export class Game {
     // put an invisible row in the database that still sits in the z-order,
     // above everything drawn before it, swallowing clicks at that point.
     // Dropping it silently is right - the person did not mean to draw.
-    if (isDegenerate(shape, this.px(MIN_SIZE))) {
+    // A pencil's mark is kept however small: it is a dot, painted as one, and
+    // writing needs them (an i, a full stop, a decimal point).
+    if (shape.type !== "pencil" && isDegenerate(shape, this.px(MIN_SIZE))) {
       this.endStroke();
       return;
     }
@@ -2535,7 +2818,24 @@ export class Game {
     // before endStroke: the commit carries the stroke id so receivers swap preview for shape
     this.commitShape(shape);
     this.endStroke();
+    if (stroke) {
+      const shapeId = shape.id;
+      this.lastSnap = { shapeId, stroke };
+      const name = SNAP_NAMES[shape.type === "rect" ? (shape.kind ?? "rect") : shape.type];
+      this.onNotice?.(`Made it ${name}`, "success", { label: "Undo", run: () => this.unsnap(shapeId) });
+    }
   };
+
+  /** Takes the latest snap back: its shape goes, and the stroke as it was drawn is saved in its place. */
+  private unsnap(shapeId: string) {
+    const snap = this.lastSnap;
+    if (snap?.shapeId !== shapeId) return;
+    this.lastSnap = null;
+    // erased or cleared since: nothing to put a stroke in place of
+    if (!this.shapeIds.has(shapeId)) return;
+    this.deleteShapes([shapeId]);
+    this.commitShape(snap.stroke);
+  }
 
   /**
    * Handles pan, hover, drag, resize, erase and draw. Nothing is painted
@@ -2658,7 +2958,7 @@ export class Game {
         });
       }
       this.lastErasePoint = at;
-    } else if (this.selectedTool === "pencil" && this.currentStrokeId) {
+    } else if (this.drawsStroke() && this.currentStrokeId) {
       this.currentStroke.push(at);
       // sent by the timer started on mousedown
       this.strokeOutbox.push(at);

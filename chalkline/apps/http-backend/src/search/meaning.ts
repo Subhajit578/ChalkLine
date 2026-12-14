@@ -11,6 +11,8 @@ import type { Hit } from "./match";
 /** Pieces one search will send to be embedded, how many to a request, and how long the search waits for them. */
 export const EMBED_PER_SEARCH = 1000;
 export const EMBED_BATCH = 100;
+// shortcut: sized for Gemini's free tier, which takes 100 texts a minute, the question among them (a batch of 100 is always refused there); a paid key could take 100 a request
+const SMALLER_BATCH: Record<string, number> = { gemini: 30 };
 export const EMBED_WAIT_MS = 10_000;
 /** Pieces the database hands back as the nearest. */
 const NEAREST = 30;
@@ -23,8 +25,8 @@ export const FLOORS: Record<string, number> = {
   "mock:mock-embed": 0.25,
   // set from 10 real searches on 2026-12-13: every intended match scored 0.388 or more, every wrong piece 0.330 or less
   "openai:text-embedding-3-small": 0.35,
-  // still a guess, as Gemini's embed call is unverified (the run's key had no credit): LAST_SEARCH shows what each search scored
-  "gemini:gemini-embedding-2": 0.3,
+  // set from 35 real searches on 2026-12-14: every intended match scored 0.669 or more, every unrelated question 0.623 or less. Typed nonsense reaches 0.682 against boards of single short words, which no floor separates
+  "gemini:gemini-embedding-2": 0.66,
 };
 
 /** Development only: the last search by meaning, with the nearest pieces and their scores, for setting the floors. */
@@ -69,8 +71,9 @@ async function embedMissing(llm: ReturnType<typeof createLLM>, model: string, ro
     if (under) waits.add(under);
     return !under;
   });
-  for (let from = 0; from < mine.length; from += EMBED_BATCH) {
-    const batch = mine.slice(from, from + EMBED_BATCH);
+  const size = SMALLER_BATCH[model.split(":")[0]!] ?? EMBED_BATCH;
+  for (let from = 0; from < mine.length; from += size) {
+    const batch = mine.slice(from, from + size);
     // no signal: a browser that leaves has still paid for these, and the next search wants them
     const work = limiter
       .run(async () => {

@@ -3,6 +3,8 @@ import { ShapeRenderer } from "./renderer";
 import { paintShapes } from "./scene";
 import { boundsUnion, forgetMeasuredBounds } from "./hitTest";
 import { resolveColor, THEMES, type ThemeName } from "./theme";
+import { noteScale } from "./handwriting";
+import { visionCopy } from "./vision";
 
 /**
  * Rendering a board to a bitmap, for export.
@@ -66,6 +68,22 @@ export type BoardRender = {
   /** what the caller asked for, so it can say when it could not be met */
   requestedScale: number;
 };
+
+/**
+ * A picture of one handwritten note for a model to read: its strokes alone,
+ * dark ink on white whatever theme the board is in, as base64 JPEG.
+ */
+export async function notePicture(strokes: readonly Shape[]): Promise<string> {
+  const area = exportBounds(strokes);
+  const render = area && (await renderShapesToBlob(strokes, new Map(), noteScale(area.width, area.height)));
+  if (!render) throw new Error("That handwriting could not be drawn");
+  const bitmap = await createImageBitmap(render.blob);
+  try {
+    return await visionCopy(bitmap);
+  } finally {
+    bitmap.close();
+  }
+}
 
 /** The padded box around some shapes, or null when there are none. */
 export function exportBounds(shapes: readonly Shape[]) {

@@ -7,6 +7,7 @@ import {
   CRITIQUE_SYSTEM,
   DESCRIBE_SYSTEM,
   DRAW_SYSTEM,
+  HANDWRITING_SYSTEM,
   HISTORY_CHARS,
   SPELLING_SYSTEM,
   SUMMARY_SYSTEM,
@@ -21,6 +22,7 @@ import * as prompts from "../../src/ai/prompts";
 import { BOARD_RULE } from "../../src/ai/boardText";
 import { DRAW_TOOLS, NOTE_TOOLS } from "../../src/ai/drawTools";
 import { ANNOTATE_TOOLS } from "../../src/ai/annotateTool";
+import { HANDWRITING_TOOLS } from "../../src/ai/handwriting";
 import { TIDY_TOOLS } from "../../src/ai/tidyTools";
 import { TITLE_TOOLS } from "../../src/ai/titleTool";
 import { WORD_TOOLS } from "../../src/ai/wordTools";
@@ -34,6 +36,7 @@ const pairs: [string, string, Tool[]][] = [
   ["spelling", SPELLING_SYSTEM, WORD_TOOLS],
   ["translate", TRANSLATE_SYSTEM, WORD_TOOLS],
   ["annotate", ANNOTATE_SYSTEM, ANNOTATE_TOOLS],
+  ["handwriting", HANDWRITING_SYSTEM, HANDWRITING_TOOLS],
   // Ask, Summarise and Critique have no tools, so their prompts may name none
   ["ask", ASK_SYSTEM, []],
   ["summary", SUMMARY_SYSTEM, []],

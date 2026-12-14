@@ -2,7 +2,7 @@
 
 Planned 2026-12-12.
 
-**Progress:** 3.6.1 (unnamed boards get unique names) done 2026-12-12. 3.1 (board reader) done 2026-12-12. 3.2 (Mermaid and PlantUML export) done 2026-12-12. 3.3 (Ask tab and private chat) done 2026-12-12. 3.4 (streaming answers) done 2026-12-12. 3.5 (Summarise and Critique) done 2026-12-12. 3.6 (auto-title) done 2026-12-12. 3.7 (Fix spelling and Translate) done 2026-12-12. 3.8 (what changed since your last visit) done 2026-12-12. 3.9: the mock pass, full suite and docs done 2026-12-12; the real-model runs are waiting on you.
+**Progress:** 3.6.1 (unnamed boards get unique names) done 2026-12-12. 3.1 (board reader) done 2026-12-12. 3.2 (Mermaid and PlantUML export) done 2026-12-12. 3.3 (Ask tab and private chat) done 2026-12-12. 3.4 (streaming answers) done 2026-12-12. 3.5 (Summarise and Critique) done 2026-12-12. 3.6 (auto-title) done 2026-12-12. 3.7 (Fix spelling and Translate) done 2026-12-12. 3.8 (what changed since your last visit) done 2026-12-12. 3.9: the mock pass, full suite and docs done 2026-12-12; the real-model runs passed on OpenAI and Claude on 2026-12-13, and on Gemini's free tier on 2026-12-14 (`REAL_MODEL_TESTS.md`).
 
 Phases 0–2 let the AI draw on the board. Phase 3 lets ChalkLine read the board
 back: export it, answer questions about it, summarise and critique it, name it,

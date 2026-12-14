@@ -2,9 +2,10 @@
 
 Planned 2026-12-12.
 
-**Progress:** 4.1–4.5 built and tested on the mock, 2026-12-12. Real-model
-runs are still to do (yours to trigger). What changed on the way is under
-"As built" at the end.
+**Progress:** 4.1–4.5 built and tested on the mock, 2026-12-12. The
+real-model rows passed on OpenAI and Claude on 2026-12-13, and on
+Gemini's free tier on 2026-12-14 (`REAL_MODEL_TESTS.md`). What changed on
+the way is under "As built" at the end.
 
 Phase 2 taught the model to describe a diagram and let our code lay it out.
 Phase 4 adds two more of those: **wireframes** (#6) and a **sticky-note

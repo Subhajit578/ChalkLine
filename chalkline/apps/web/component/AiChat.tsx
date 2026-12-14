@@ -1,11 +1,12 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Loader2 } from "lucide-react";
+import { Loader2, Square, Volume2 } from "lucide-react";
 import type { Game } from "@/draw/Game";
 import { aiAsk, clearChat, getChat, type AskKind, type ChatMessage } from "@/draw/http";
 import type { Palette } from "@/draw/theme";
 import { errorMessage } from "@/lib/errors";
+import { currentReading, speaker, subscribeReading } from "@/lib/speak";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { linkStyle, MAX_PROMPT, pillStyle, PromptBox } from "./PromptBox";
 
@@ -19,6 +20,9 @@ const REVIEWS = [
   { kind: "summary", label: "Summarise", line: ["Summarise this board", "Summarise the selection"] },
   { kind: "critique", label: "Critique", line: ["Critique this board", "Critique the selection"] },
 ] as const;
+
+/** Stops an answer that's being read aloud, and no other reading. */
+const stopAnswer = () => void (speaker()?.current()?.key.startsWith("answer:") && speaker()?.stop());
 
 /**
  * Ask about the board: your own chat with the AI, which nobody else on the
@@ -72,6 +76,15 @@ export function AiChat({
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight });
   }, [messages, asking, answer]);
+
+  // an answer read aloud is named by its place in the chat; closing the chat stops it
+  const reading = useSyncExternalStore(subscribeReading, currentReading, () => null);
+  useEffect(() => stopAnswer, []);
+  function readAnswer(key: string, answer: string) {
+    if (reading?.key === key) return speaker()?.stop();
+    // a list's dashes aren't words
+    speaker()?.read(key, answer.split("\n").map((line) => line.replace(/^\s*[-*•]\s+/, "").trim()).filter(Boolean));
+  }
 
   const ready = messages !== null && asking === null;
   const canSend = ready && text.trim() !== "";
@@ -127,6 +140,7 @@ export function AiChat({
 
   async function clear() {
     closeConfirm();
+    stopAnswer();
     try {
       await clearChat(roomId);
       setMessages([]);
@@ -183,6 +197,28 @@ export function AiChat({
             >
               <span className="sr-only">{m.role === "user" ? "You: " : "ChalkLine AI: "}</span>
               {m.text}
+              {/* not while the answer is still arriving */}
+              {m.role === "assistant" && i < messages.length && speaker() && (
+                <button
+                  type="button"
+                  onClick={() => readAnswer(`answer:${i}`, m.text)}
+                  aria-label={reading?.key === `answer:${i}` ? "Stop reading" : "Read this answer aloud"}
+                  title={reading?.key === `answer:${i}` ? "Stop reading" : "Read this answer aloud"}
+                  aria-pressed={reading?.key === `answer:${i}`}
+                  style={{
+                    marginLeft: 6,
+                    padding: 2,
+                    border: "none",
+                    background: "none",
+                    color: reading?.key === `answer:${i}` ? palette.accent : palette.panelMuted,
+                    cursor: "pointer",
+                    verticalAlign: "middle",
+                    lineHeight: 0,
+                  }}
+                >
+                  {reading?.key === `answer:${i}` ? <Square size={13} /> : <Volume2 size={13} />}
+                </button>
+              )}
             </div>
           ))}
         </div>

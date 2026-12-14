@@ -283,6 +283,7 @@ export function mockGenerate(req: GenerateRequest, model: string): Generation {
     : names.has("set_title") ? TITLE
     : names.has("set_text") ? wordCalls(req.prompt)
     : names.has("annotate") ? annotateCalls(req.prompt)
+    : names.has("write_text") ? handwritingCalls(req.images?.length ?? 0)
     : names.has("add_rect") ? ROW
     : [];
   const text =
@@ -298,6 +299,11 @@ function annotateCalls(prompt: string): ToolCall[] {
   const [W, H] = [Number(w), Number(h)];
   const third = (i: number): number[] => [(i * W) / 3, (i * H) / 3, ((i + 1) * W) / 3, ((i + 1) * H) / 3];
   return [{ name: "annotate", args: { parts: ["Top left corner", "Centre", "Bottom right corner"].map((label, i) => ({ label, box: third(i) })) } }];
+}
+
+// every picture read as "Mock note N"; given three or more it finds no words in the last, so a note left alone can be tested
+function handwritingCalls(pictures: number): ToolCall[] {
+  return Array.from({ length: pictures >= 3 ? pictures - 1 : pictures }, (_, i) => ({ name: "write_text", args: { ref: String(i + 1), text: `Mock note ${i + 1}` } }));
 }
 
 // a description naming the picture's size, so a test can tell it saw the picture it was sent

@@ -11,10 +11,10 @@ import { firstIssue, isOnBoard, run, sendShapes } from "./routes";
 export const MADE_IMAGE_WIDTH = 480;
 
 /** `POST /ai/image`: an image made from words, stored like an upload and placed like a drawing, with Undo. */
-export function imageRoutes(limiter: RequestHandler): Router {
+export function imageRoutes(limits: RequestHandler[]): Router {
   const router = Router();
 
-  router.post("/ai/image", isLoggedIn, limiter, async (req, res) => {
+  router.post("/ai/image", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiImageSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt } = parsed.data;

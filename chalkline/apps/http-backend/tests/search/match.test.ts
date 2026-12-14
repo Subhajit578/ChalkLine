@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MAX_SEARCH_QUERY, SearchSchema } from "@repo/common/types";
-import { MAX_RESULTS, MAX_TERMS, SNIPPET_CHARS, fold, fuse, likePatterns, rankWords, scoreWords, snippetOf, startsWord, termsOf, type Hit } from "../../src/search/match";
+import { MAX_RESULTS, MAX_TERMS, SNIPPET_CHARS, fold, fuse, likePatterns, rankWords, resultSnippet, scoreWords, snippetOf, startsWord, termsOf, type Hit } from "../../src/search/match";
 
 test("fold and termsOf: a search is its words, whatever the case, the accents' form or the punctuation", () => {
   assert.equal(fold("Rate LIMITING"), "rate limiting");
@@ -90,6 +90,11 @@ test("snippetOf: about a line round the first match, cut at spaces, the terms ma
   const opening = snippetOf(long, ["zebra"]);
   assert.ok(opening[0]!.text.startsWith("lorem ipsum") && !opening.some((p) => p.hit) && opening.at(-1)!.text === "…");
   assert.deepEqual(snippetOf("Short piece", []), [{ text: "Short piece" }]);
+  // found by meaning alone, a result marks nothing, though one of the words searched is in it: "recruiting new staff" marked "new" here
+  const signups: Hit = { id: 1, roomId: 1, shapeIds: ["s1"], text: `${filler}Goal: 5,000 new sign-ups` };
+  const byMeaning = resultSnippet({ best: signups, by: "meaning", more: 0 }, termsOf("recruiting new staff"));
+  assert.ok(byMeaning[0]!.text.startsWith("lorem ipsum") && !byMeaning.some((p) => p.hit));
+  assert.deepEqual(resultSnippet({ best: signups, by: "words", more: 0 }, ["new"]).filter((p) => p.hit), [{ text: "new", hit: true }]);
   // never through an emoji, with or without spaces to cut at
   for (const text of ["😀".repeat(300), `${"😀 ".repeat(100)}target ${"😀 ".repeat(100)}`, `a${"😀".repeat(300)}`]) {
     for (const part of snippetOf(text, ["target"])) assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(part.text), JSON.stringify(part.text.slice(0, 12)));

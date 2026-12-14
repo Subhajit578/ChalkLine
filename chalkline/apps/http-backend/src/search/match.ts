@@ -104,6 +104,9 @@ export function snippetOf(text: string, terms: string[]): SnippetPart[] {
 export type Hit = { id: number; roomId: number; shapeIds: string[]; text: string };
 export type Found = { best: Hit; by: "words" | "meaning" | "both"; more: number };
 
+/** A result's line. Found by meaning alone, it marks nothing: one of the words searched may be in it, but the words didn't find it. */
+export const resultSnippet = ({ best, by }: Found, terms: string[]) => snippetOf(best.text, by === "meaning" ? [] : terms);
+
 /**
  * Word matches and meaning matches, each best first, as one row per board,
  * best first. Reciprocal rank fusion: a piece scores by its place in each

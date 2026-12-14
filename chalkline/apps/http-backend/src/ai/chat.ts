@@ -21,7 +21,7 @@ const roomOf = (id: string | undefined) => (/^[1-9]\d{0,8}$/.test(id ?? "") ? Nu
  * Your private chat with the AI about a board. Every query is scoped by the
  * caller's own id: nothing here can name someone else's messages.
  */
-export function chatRoutes(aiLimiter: RequestHandler, chatLimiter: RequestHandler): Router {
+export function chatRoutes(aiLimits: RequestHandler[], chatLimiter: RequestHandler): Router {
   const router = Router();
 
   router.get("/ai/chat/:roomId", isLoggedIn, chatLimiter, async (req, res) => {
@@ -53,7 +53,7 @@ export function chatRoutes(aiLimiter: RequestHandler, chatLimiter: RequestHandle
     }
   });
 
-  router.post("/ai/ask", isLoggedIn, aiLimiter, async (req, res) => {
+  router.post("/ai/ask", isLoggedIn, ...aiLimits, async (req, res) => {
     const parsed = AiAskSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, question, board, kind } = parsed.data;

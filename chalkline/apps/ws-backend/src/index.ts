@@ -2,6 +2,7 @@ import { WebSocket, WebSocketServer, type RawData } from "ws";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET, JWT_ALGORITHM, isAllowedOrigin } from "@repo/backend-common/config";
 import { AI_USER_ID, isGeneratedBy } from "@repo/backend-common/generation";
+import { retryUnlessLanded } from "@repo/backend-common/resilience";
 import { prismaClient } from "@repo/db-package/client";
 import {
     ClientMessageSchema,
@@ -593,25 +594,25 @@ async function handle(client: Client, raw: Buffer) {
             broadcast(roomId, { type: "shape", roomId, id, shape, strokeId });
 
             persist(roomId, socket, seq, { message: "That shape could not be saved", strokeId }, async () => {
-                try {
-                    // Upsert so a resend is a no-op. Keep `update` empty:
-                    // updating on conflict would resurrect deleted shapes.
-                    await withDb(() => prismaClient.shape.upsert({
-                        where: { id },
-                        create: { id, type: shape.type, data: shape.data, roomId: Number(roomId), userId: author },
-                        update: {},
-                    }));
-                    return true;
-                } catch (err) {
-                    // A reported failure may still have committed (three creates
-                    // reported P1001 and all were stored). Check before calling
-                    // it lost; if that also fails, rethrow and let the room reload.
+                // Upsert so a resend is a no-op. Keep `update` empty:
+                // updating on conflict would resurrect deleted shapes.
+                const create = () => withDb(() => prismaClient.shape.upsert({
+                    where: { id },
+                    create: { id, type: shape.type, data: shape.data, roomId: Number(roomId), userId: author },
+                    update: {},
+                }));
+                // A reported failure may still have committed (three creates
+                // reported P1001 and all were stored), so look before trying
+                // again. One that truly isn't there is created once more, which
+                // the upsert makes safe; if that or the look fails, the room reloads.
+                await retryUnlessLanded(create, async (err) => {
                     console.error("[WS] shape create reported a failure:", err);
                     const row = await withDb(() =>
                         prismaClient.shape.findUnique({ where: { id }, select: { id: true } })
                     );
                     return row !== null;
-                }
+                });
+                return true;
             });
             return;
         }

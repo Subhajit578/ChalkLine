@@ -6,7 +6,7 @@ import { firstIssue, run } from "../ai/routes";
 import { visibleRooms } from "../rooms";
 import { nameOf, refresh, type SearchRoom } from "./refresh";
 import { byMeaning } from "./meaning";
-import { fuse, likePatterns, rankWords, snippetOf, termsOf, type Hit } from "./match";
+import { fuse, likePatterns, rankWords, resultSnippet, termsOf, type Hit } from "./match";
 
 /** Pieces the database hands over for our code to judge, and the most shapes a result names. */
 const MAX_CANDIDATES = 500;
@@ -55,7 +55,8 @@ export function searchRoutes(limiter: RequestHandler): Router {
         terms.length && readable.length ? wordHits(readable, terms) : [],
         byMeaning(userId, q, readable, titles, signal),
       ]);
-      const results = fuse(words, meaning.hits).map(({ best, by, more }) => {
+      const results = fuse(words, meaning.hits).map((found) => {
+        const { best, by, more } = found;
         const { slug, shareId, owned, owner } = rooms.get(best.roomId)!;
         return {
           roomId: best.roomId,
@@ -63,7 +64,7 @@ export function searchRoutes(limiter: RequestHandler): Router {
           shareId,
           owned,
           ...(owner !== undefined && { owner }),
-          snippet: snippetOf(best.text, terms),
+          snippet: resultSnippet(found, terms),
           shapeIds: best.shapeIds.slice(0, MAX_RESULT_SHAPES),
           by,
           more,

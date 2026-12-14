@@ -81,8 +81,8 @@ export function roundShape(shape: Shape): Shape {
  * clicks at that point. The damage is entirely out of proportion to the
  * mistake, so these are dropped rather than committed.
  *
- * Measured on the bounding box, so it covers every type at once - including a
- * pencil "stroke" of a single point.
+ * Measured on the bounding box, so it covers every type at once. Game doesn't
+ * ask about a pencil's mark: that is a dot, which is painted and can be erased.
  */
 export function isDegenerate(shape: Shape, minimum = MIN_SIZE): boolean {
     // the minimum is a world distance; a caller with a camera passes the

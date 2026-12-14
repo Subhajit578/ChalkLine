@@ -3,11 +3,13 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import axios from "axios";
 import { GripVertical, Sparkles, X } from "lucide-react";
 import type { Game } from "@/draw/Game";
-import { aiAnnotate, aiBrainstorm, aiDraw, aiImage, aiTidy, aiWords, imageDescription, type GenerationResult, type WordsMode } from "@/draw/http";
+import { aiAnnotate, aiBrainstorm, aiDraw, aiHandwriting, aiImage, aiTidy, aiWords, imageDescription, type GenerationResult, type NoteToRead, type WordsMode } from "@/draw/http";
 import { visionCopy } from "@/draw/vision";
+import { notePicture } from "@/draw/exportBoard";
+import { firstNotes, HANDWRITING_STROKES } from "@/draw/handwriting";
 import type { Area } from "@/draw/placement";
 import type { Palette } from "@/draw/theme";
-import { listAiKeys } from "@/lib/aiKeys";
+import { imageKeyOf, listAiKeys } from "@/lib/aiKeys";
 import { errorMessage, RequestFailed } from "@/lib/errors";
 import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
 import { AiChat, type AiRequest } from "./AiChat";
@@ -85,6 +87,8 @@ export function AiPanel({
   const [text, setText] = useState("");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [using, setUsing] = useState("");
+  // which key and model Image… will spend on, which needn't be the default one; empty until the keys have loaded
+  const [imageWith, setImageWith] = useState("");
   const [noKey, setNoKey] = useState(false);
   // the language field, while Translate… has it open; the topic field, while Brainstorm… has
   const [language, setLanguage] = useState<string | null>(null);
@@ -94,6 +98,8 @@ export function AiPanel({
   const [labelWhat, setLabelWhat] = useState<string | null>(null);
   // the one image selected, and its description once it has one (undefined until the first lookup answers)
   const [picture, setPicture] = useState<{ hash: string; description?: string | null } | null>(null);
+  // whether the selection holds pencil strokes, which Handwriting to text reads
+  const [handwritten, setHandwritten] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const {
     ref: panel,
@@ -145,6 +151,12 @@ export function AiPanel({
         const key = keys.find((k) => k.isDefault) ?? keys[0];
         if (!key) setNoKey(true);
         else setUsing(`${key.label} · ${key.defaultModel ?? "no model chosen"}`);
+        const forImages = imageKeyOf(keys);
+        setImageWith(
+          forImages
+            ? `Uses ${forImages.label} · ${forImages.imageModel}${forImages.id === key?.id ? "" : ", not your default key"}`
+            : "No key has an Images model yet - choose one in AI keys",
+        );
       })
       // the request itself will say what is wrong
       .catch(() => {});
@@ -156,6 +168,7 @@ export function AiPanel({
   }, []);
 
   useEffect(() => {
+    setHandwritten(game.hasHandwriting());
     const selected = game.selectedImage();
     setPicture(selected && { hash: selected.hash });
     if (!selected) return;
@@ -290,9 +303,53 @@ export function AiPanel({
       const copy = await visionCopy(target.bitmap).catch(() => {
         throw new RequestFailed("This browser couldn't prepare that image");
       });
-      const result = await aiAnnotate(roomId, what, copy, target.box, controller.signal);
+      const result = await aiAnnotate(roomId, what, copy, target.box, target.taken, controller.signal);
       const { message, undoId } = place(result, { id: target.id, x: target.box.x, y: target.box.y });
       setStatus({ kind: "done", message, undoId });
+    } catch (err) {
+      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
+    } finally {
+      game.setAiBusy(false);
+      abort.current = null;
+    }
+  }
+
+  /** Handwriting to text: each selected note read from a picture of its strokes alone, and typed where it was in their place. */
+  async function handwriting() {
+    if (busy || noKey) return;
+    field.current?.focus();
+    const all = game.handwritingNotes();
+    const notes = firstNotes(all);
+    if (notes.length === 0) {
+      const message = all[0]
+        ? `That note has ${all[0].strokes.length} strokes, more than can be typed out at once (${HANDWRITING_STROKES}) - select part of it`
+        : "No handwriting in the selection";
+      setStatus({ kind: "done", message, undoId: null });
+      return;
+    }
+    const controller = new AbortController();
+    abort.current = controller;
+    setStatus({ kind: "busy" });
+    game.setAiBusy(true);
+    try {
+      const sent: NoteToRead[] = [];
+      for (const { strokes, box, color } of notes) {
+        const image = await notePicture(strokes).catch(() => {
+          throw new RequestFailed("This browser couldn't prepare that handwriting");
+        });
+        sent.push({ image, box, color });
+      }
+      const result = await aiHandwriting(roomId, sent, controller.signal);
+      const { count: typed, undoId } = game.applyHandwriting(result, notes);
+      const blank = notes.length - result.shapes.length;
+      const changed = result.shapes.length - typed;
+      const message = [
+        typed > 0 ? `Read ${count(typed, "note")}` : "Nothing was replaced",
+        blank > 0 && `${blank} had no words`,
+        changed > 0 && `${changed} changed meanwhile`,
+        all.length > notes.length && `did ${notes.length} of ${all.length} - press again for the rest`,
+      ];
+      setStatus({ kind: "done", message: message.filter(Boolean).join(" · "), undoId });
     } catch (err) {
       setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
     } finally {
@@ -586,36 +643,44 @@ export function AiPanel({
                     setLabelWhat(null);
                     setImagePrompt("");
                   }}
-                  title="An image made from words, with your key's Images model"
+                  title={imageWith ? `An image made from words. ${imageWith}` : "An image made from words, with your key's Images model"}
                   style={pillStyle(palette, !busy)}
                 >
                   Image…
                 </button>
               ) : (
-                <input
-                  autoFocus
-                  value={imagePrompt}
-                  onChange={(e) => setImagePrompt(e.target.value)}
-                  onBlur={() => setImagePrompt((current) => (current?.trim() ? current : null))}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
-                    if (e.key === "Escape") {
-                      // closes the field, not the panel
-                      e.stopPropagation();
-                      setImagePrompt(null);
-                      field.current?.focus();
-                    } else if (e.key === "Enter" && imagePrompt.trim()) {
-                      e.preventDefault();
-                      const prompt = imagePrompt.trim();
-                      setImagePrompt(null);
-                      void makeImage(prompt);
-                    }
-                  }}
-                  maxLength={MAX_PROMPT}
-                  aria-label="What image to make, then Enter"
-                  placeholder="An image of what? Enter"
-                  style={fieldStyle}
-                />
+                <>
+                  <input
+                    autoFocus
+                    aria-describedby={imageWith ? `${tabIds}-image-with` : undefined}
+                    value={imagePrompt}
+                    onChange={(e) => setImagePrompt(e.target.value)}
+                    onBlur={() => setImagePrompt((current) => (current?.trim() ? current : null))}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Escape") {
+                        // closes the field, not the panel
+                        e.stopPropagation();
+                        setImagePrompt(null);
+                        field.current?.focus();
+                      } else if (e.key === "Enter" && imagePrompt.trim()) {
+                        e.preventDefault();
+                        const prompt = imagePrompt.trim();
+                        setImagePrompt(null);
+                        void makeImage(prompt);
+                      }
+                    }}
+                    maxLength={MAX_PROMPT}
+                    aria-label="What image to make, then Enter"
+                    placeholder="An image of what? Enter"
+                    style={fieldStyle}
+                  />
+                  {imageWith && (
+                    <span id={`${tabIds}-image-with`} style={{ fontSize: 12, color: palette.panelMuted }}>
+                      {imageWith}
+                    </span>
+                  )}
+                </>
               )}
               {picture &&
                 (labelWhat === null ? (
@@ -659,6 +724,17 @@ export function AiPanel({
                     style={fieldStyle}
                   />
                 ))}
+              {handwritten && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handwriting()}
+                  title="Type out the selected handwriting. A picture of it goes to your key's provider"
+                  style={pillStyle(palette, !busy)}
+                >
+                  Handwriting to text
+                </button>
+              )}
               <datalist id={`${tabIds}-languages`}>
                 {LANGUAGES.map((name) => (
                   <option key={name} value={name} />
@@ -707,6 +783,8 @@ export function AiPanel({
                         style={link}
                         onClick={() => {
                           const undone = game.undoGeneration(status.undoId!);
+                          // held off while earlier changes are saved: a toast says so, and this Undo stays
+                          if (!undone && game.canUndoGeneration(status.undoId!)) return;
                           setStatus({ kind: "done", message: undone ? "Undone" : "Nothing left to undo", undoId: null });
                           field.current?.focus();
                         }}
