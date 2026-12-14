@@ -5,8 +5,8 @@
  *     pnpm ai:capabilities openai:gpt-4o-mini anthropic:<model> gemini:<model>
  *
  * Keys come from your shell, never from the app. Writes
- * apps/http-backend/src/ai/capabilities.json and saves every real reply under
- * apps/http-backend/tests/ai/fixtures/recorded/. See AISuperpower.md, Phase 0.5.
+ * apps/ai-backend/src/capabilities.json and saves every real reply under
+ * apps/ai-backend/tests/fixtures/recorded/. See Notes/AISuperpower.md, Phase 0.5.
  */
 import { createRequire } from "node:module";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -15,14 +15,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const ai = join(root, "apps/http-backend");
+const ai = join(root, "apps/ai-backend");
 const require = createRequire(join(ai, "package.json"));
-const { createLLM, validateToolCalls } = require("./dist/ai/llm.js");
-const { DRAW_TOOLS } = require("./dist/ai/drawTools.js");
+const { createLLM, validateToolCalls } = require("./dist/llm.js");
+const { DRAW_TOOLS } = require("./dist/drawTools.js");
 
 const KEYS = { openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY", gemini: "GEMINI_API_KEY", mock: null };
-const OUT = join(ai, "src/ai/capabilities.json");
-const RECORDED = join(ai, "tests/ai/fixtures/recorded");
+const OUT = join(ai, "src/capabilities.json");
+const RECORDED = join(ai, "tests/fixtures/recorded");
 
 function redSquarePng(size = 16) {
   const chunk = (type, data) => {
@@ -125,5 +125,5 @@ for (const target of targets) {
 const json = JSON.stringify(table, null, 2) + "\n";
 writeFileSync(OUT, json);
 // the API reads the compiled copy, which the build above produced before this run's results existed
-writeFileSync(join(ai, "dist/ai/capabilities.json"), json);
+writeFileSync(join(ai, "dist/capabilities.json"), json);
 console.log(`\nWrote ${OUT} - restart the API to use it`);

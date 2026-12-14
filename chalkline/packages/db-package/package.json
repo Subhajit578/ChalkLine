@@ -6,11 +6,24 @@
     "./client": {
       "types": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./rooms": {
+      "types": "./src/rooms.ts",
+      "default": "./dist/rooms.js"
+    },
+    "./files": {
+      "types": "./src/files.ts",
+      "default": "./dist/files.js"
+    },
+    "./database": {
+      "types": "./src/database.ts",
+      "default": "./dist/database.js"
     }
   },
   "scripts": {
     "build": "prisma generate && tsc -b",
-    "migrate:deploy": "prisma migrate deploy"
+    "migrate:deploy": "prisma migrate deploy",
+    "test": "rm -rf dist-test && tsc -p tests && NODE_ENV=test node --test \"dist-test/tests/**/*.test.js\""
   },
   "devDependencies": {
     "@repo/typescript-config": "workspace:*",
@@ -23,6 +36,7 @@
   "dependencies": {
     "@prisma/client": "6.19.3",
     "prisma": "6.19.3",
-    "@repo/backend-common": "workspace:*"
+    "@repo/backend-common": "workspace:*",
+    "@repo/common": "workspace:*"
   }
 }

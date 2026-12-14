@@ -11,7 +11,7 @@
     "test": "turbo run test",
     "db:deploy": "pnpm --filter @repo/db-package run migrate:deploy",
     "smoke": "node --experimental-strip-types --disable-warning=ExperimentalWarning scripts/smoke.mjs",
-    "ai:capabilities": "pnpm --filter http-backend build && node scripts/ai-capabilities.mjs"
+    "ai:capabilities": "pnpm --filter ai-backend build && node scripts/ai-capabilities.mjs"
   },
   "devDependencies": {
     "@dicebear/collection": "9.4.2",

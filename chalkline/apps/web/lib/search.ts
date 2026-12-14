@@ -1,5 +1,5 @@
 import axios from "axios";
-import { API_URL } from "./config";
+import { AI_URL } from "./config";
 import { getToken } from "./session";
 
 /** the same cap as MAX_SEARCH_QUERY in @repo/common/types, which the server enforces */
@@ -28,5 +28,5 @@ export type SearchAnswer = {
 };
 
 export async function searchBoards(q: string, signal: AbortSignal): Promise<SearchAnswer> {
-  return (await axios.post(`${API_URL}/search`, { q }, { headers: { Authorization: `Bearer ${getToken()}` }, signal })).data;
+  return (await axios.post(`${AI_URL}/search`, { q }, { headers: { Authorization: `Bearer ${getToken()}` }, signal })).data;
 }

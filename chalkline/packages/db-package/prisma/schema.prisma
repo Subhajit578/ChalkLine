@@ -239,7 +239,7 @@ model ChunkVector {
   @@id([chunkId, model])
 }
 
-/// A user's own API key for an AI provider, encrypted (see AISuperpower.md).
+/// A user's own API key for an AI provider, encrypted (see Notes/AISuperpower.md).
 model AiKey {
   id           String    @id @default(uuid())
   userId       String

@@ -1,5 +1,5 @@
 import axios from "axios";
-import { API_URL } from "./config";
+import { AI_URL } from "./config";
 import { getToken } from "./session";
 
 export type AiKey = {
@@ -27,27 +27,27 @@ export const PROVIDER_CHOICES: { id: string; name: string; devOnly?: boolean }[]
 const auth = () => ({ headers: { Authorization: `Bearer ${getToken()}` } });
 
 export async function listAiKeys(): Promise<AiKey[]> {
-  return (await axios.get(`${API_URL}/ai/keys`, auth())).data.keys;
+  return (await axios.get(`${AI_URL}/ai/keys`, auth())).data.keys;
 }
 
 /** The key Image… spends on, as the server picks it (`resolveImageModel`): the default if it has an Images model, else the oldest that does. `keys` in the order `listAiKeys` gives. */
 export const imageKeyOf = (keys: AiKey[]) => keys.find((k) => k.isDefault && k.imageModel) ?? keys.find((k) => k.imageModel);
 
 export async function saveAiKey(body: { provider: string; label: string; apiKey: string; baseUrl?: string }) {
-  return (await axios.post(`${API_URL}/ai/keys`, body, auth())).data as { key: AiKey } & KeyModels;
+  return (await axios.post(`${AI_URL}/ai/keys`, body, auth())).data as { key: AiKey } & KeyModels;
 }
 
 export async function updateAiKey(id: string, body: { label?: string; defaultModel?: string | null; imageModel?: string | null; isDefault?: true }) {
-  return (await axios.patch(`${API_URL}/ai/keys/${id}`, body, auth())).data.key as AiKey;
+  return (await axios.patch(`${AI_URL}/ai/keys/${id}`, body, auth())).data.key as AiKey;
 }
 
 export async function deleteAiKey(id: string) {
-  await axios.delete(`${API_URL}/ai/keys/${id}`, auth());
+  await axios.delete(`${AI_URL}/ai/keys/${id}`, auth());
 }
 
 /** models: those that chat; imageModels: those that make images; cannotDraw: models the capability check found can't call tools. */
 export type KeyModels = { models: string[]; imageModels: string[]; cannotDraw: string[] };
 
 export async function listKeyModels(id: string): Promise<KeyModels> {
-  return (await axios.get(`${API_URL}/ai/keys/${id}/models`, auth())).data;
+  return (await axios.get(`${AI_URL}/ai/keys/${id}/models`, auth())).data;
 }

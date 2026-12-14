@@ -1,23 +1,16 @@
 import express from "express";
 import jwt from "jsonwebtoken";
-import {isLoggedIn} from "./middleware"
+import {isLoggedIn, perUserLimit} from "@repo/backend-common/auth"
 import {JWT_SECRET, JWT_ALGORITHM, isAllowedOrigin} from '@repo/backend-common/config'
 import { AI_USER_ID } from '@repo/backend-common/generation'
-import { aiKeyRoutes } from './ai/keys'
-import { aiRoutes } from './ai/routes'
-import { imageRoutes } from './ai/makeImage'
-import { chatRoutes } from './ai/chat'
-import { atOnce } from './ai/atOnce'
-import { visibleRooms } from './rooms'
-import { searchRoutes } from './search/routes'
+import { visibleRooms } from '@repo/db-package/rooms'
 import {CreateUserSchema,SigninUserSchema,CreateRoomSchema,NewRoomSchema,ClaimAccountSchema,PresignUploadSchema,ConfirmUploadSchema,UpdateAvatarSchema,SaveNoteSchema,MAX_IMAGE_BYTES} from "@repo/common/types";
 import { guestUsername, MAX_NAME_ATTEMPTS } from "./guestNames";
 import { startGuestSweeper, GUEST_TTL_DAYS, deleteAccount } from "./guestCleanup";
 import { startFileSweeper } from "./fileCleanup";
-import { connectDatabase } from "./database";
-import { presignPut, headObject, publicUrl, getObjectBytes, deleteObject, tempKey, storageHealth } from "./storage";
-import { ImageRefused, MAX_STORAGE_BYTES_PER_USER, STORAGE_FULL, storedBytes, storeImage } from "./files";
-import { queueDescribe } from "./ai/describe";
+import { connectDatabase } from "@repo/db-package/database";
+import { presignPut, headObject, publicUrl, getObjectBytes, deleteObject, tempKey, storageHealth } from "@repo/backend-common/storage";
+import { ImageRefused, MAX_STORAGE_BYTES_PER_USER, STORAGE_FULL, storedBytes, storeImage } from "@repo/db-package/files";
 import { STYLES, isAvatarId, randomAvatarId, avatarFor } from "./avatars";
 import { prismaClient, dbGuard } from "@repo/db-package/client"
 import cors from "cors"
@@ -93,8 +86,6 @@ app.use(compression({
   // nested under `brotli`: a top-level `params` is read for gzip and
   // silently ignored here, which looks like it worked and does nothing
   brotli: { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 6 } },
-  // compression holds a response back until it ends, and Ask's answer streams
-  filter: (req, res) => req.path !== "/ai/ask" && compression.filter(req, res),
 }))
 
 /**
@@ -118,9 +109,6 @@ app.use(cors({
   credentials: true,
 }))
 
-// after cors(), so a body refused as unreadable or too large still reaches the browser with its message;
-// an image to annotate and pictures of handwriting travel in the body, everything else keeps express's 100 KB
-app.use(["/ai/annotate", "/ai/handwriting"], express.json({ limit: "3mb" }))
 app.use(express.json())
 
 /**
@@ -155,22 +143,6 @@ app.use("/signup", authLimiter);
 app.use("/account/claim", authLimiter);
 app.use("/guest", guestLimiter);
 
-/**
- * Per-account limits for costly routes. Keyed by user id (use behind
- * isLoggedIn only): the IP limits can't stop one person making many free
- * guest accounts.
- */
-function perUserLimit(windowMs: number, limit: number, message: string) {
-  return rateLimit({
-    windowMs,
-    limit,
-    standardHeaders: "draft-7",
-    legacyHeaders: false,
-    keyGenerator: (req) => req.userId ?? "anonymous",
-    message: { message },
-  });
-}
-
 const createRoomLimiter = perUserLimit(60 * 60 * 1000, 30, "Too many new canvases - try again later");
 const joinLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many attempts to open canvases - wait a few minutes");
 const presignLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many uploads - wait a few minutes");
@@ -178,39 +150,19 @@ const confirmLimiter = perUserLimit(10 * 60 * 1000, 60, "Too many uploads - wait
 const fileInfoLimiter = perUserLimit(10 * 60 * 1000, 600, "Too many requests - wait a few minutes");
 // the note autosaves after a pause in typing, so steady typing stays well under this
 const noteLimiter = perUserLimit(60 * 1000, 120, "Saving the note too often - wait a moment");
-const aiLimiter = perUserLimit(60 * 1000, 10, "Slow down - wait a minute before asking the AI again");
-const aiKeyLimiter = perUserLimit(10 * 60 * 1000, 20, "Too many key checks - wait a few minutes");
-/** By address too: a key check calls the provider, and every guest account made from one address would otherwise get twenty. */
-const aiKeyAddressLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
-  limit: 120,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: { message: "Too many key checks from this network - wait a few minutes" },
-});
-/** Reading and clearing your chat, not asking: that goes through aiLimiter. */
-const chatLimiter = perUserLimit(60 * 1000, 60, "Too many chat requests - wait a moment");
-const searchLimiter = perUserLimit(60 * 1000, 30, "Too many searches - wait a moment");
 
-// Model calls are paid for by the caller's own key, so these protect the server, not anyone's bill.
-// shortcut: every count here lives in this process's memory, move them to a shared store when the API runs as more than one
-const aiDayLimiter = perUserLimit(24 * 60 * 60 * 1000, 500, "That's 500 AI requests in a day - the limit resets within 24 hours");
-/** By address, since twenty guest accounts made from one would otherwise get 200 a minute between them. */
-const aiAddressLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  limit: 60,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: { message: "Too many AI requests from this network - wait a minute" },
-});
-/** What every route that calls a model goes through. At once is last, so a request a rate limit refuses never holds a running slot. */
-const aiLimits = [aiLimiter, aiDayLimiter, aiAddressLimiter, atOnce(2, "Two of your AI requests are still running - wait for one to finish")];
+/** Where the AI service listens: it writes image descriptions, so uploads tell it about new pictures. */
+const AI_URL = (process.env.AI_URL ?? "http://localhost:3002").replace(/\/+$/, "");
 
-app.use(aiKeyRoutes([aiKeyLimiter, aiKeyAddressLimiter]));
-app.use(aiRoutes(aiLimits));
-app.use(imageRoutes(aiLimits));
-app.use(chatRoutes(aiLimits, chatLimiter));
-app.use(searchRoutes(searchLimiter));
+/** Asks the AI service to describe a picture with the uploader's own key, as the uploader. Fire and forget: an upload never waits on it or fails for it. */
+function askToDescribe(hash: string, authorization: string | undefined) {
+  fetch(`${AI_URL}/ai/describe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: authorization ?? "" },
+    body: JSON.stringify({ hash }),
+    signal: AbortSignal.timeout(5000),
+  }).catch((err) => console.warn(`[api] could not reach the AI service to describe ${hash.slice(0, 12)}:`, err instanceof Error ? err.message : "unknown error"));
+}
 
 /** Max canvases per account. */
 const MAX_ROOMS_PER_USER = 100;
@@ -1016,7 +968,7 @@ app.post("/files/presign", isLoggedIn, presignLimiter, async (req, res) => {
   if (existing) {
     if (await headObject(hash)) {
       // these exact bytes are already stored; whoever uploaded them may have had no key to describe them with
-      if (existing.altText === null) queueDescribe(hash, userId);
+      if (existing.altText === null) askToDescribe(hash, req.headers.authorization);
       return res.send({
         exists: true,
         url: publicUrl(hash),
@@ -1058,7 +1010,7 @@ app.post("/files/confirm", isLoggedIn, confirmLimiter, async (req, res) => {
 
   const existing = await prismaClient.file.findUnique({ where: { hash } });
   if (existing) {
-    if (existing.altText === null) queueDescribe(hash, userId);
+    if (existing.altText === null) askToDescribe(hash, req.headers.authorization);
     return res.send({ url: publicUrl(hash), width: existing.width, height: existing.height });
   }
 
@@ -1092,7 +1044,7 @@ app.post("/files/confirm", isLoggedIn, confirmLimiter, async (req, res) => {
     return res.status(err.status).send({ message: err.message });
   }
   await discard();
-  if (stored.created) queueDescribe(hash, userId);
+  if (stored.created) askToDescribe(hash, req.headers.authorization);
 
   return res.send({ url: publicUrl(hash), width: stored.width, height: stored.height });
 });

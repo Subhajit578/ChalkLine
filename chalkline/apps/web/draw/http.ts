@@ -1,5 +1,5 @@
 import axios from "axios";
-import { API_URL } from "@/lib/config";
+import { API_URL, AI_URL } from "@/lib/config";
 import { endSession, getToken } from "@/lib/session";
 import { errorStatus, RequestFailed } from "@/lib/errors";
 import { isDrawable } from "./shapeGuard";
@@ -63,7 +63,7 @@ function generationOf(data: unknown): GenerationResult {
 /** Ask the AI to draw on this board, on your default key and model. */
 export async function aiDraw(roomId: string, prompt: string, signal?: AbortSignal): Promise<GenerationResult> {
   const res = await axios.post(
-    `${API_URL}/ai/draw`,
+    `${AI_URL}/ai/draw`,
     { roomId, prompt },
     { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
@@ -80,7 +80,7 @@ export async function aiAnnotate(
   signal?: AbortSignal
 ): Promise<GenerationResult> {
   const res = await axios.post(
-    `${API_URL}/ai/annotate`,
+    `${AI_URL}/ai/annotate`,
     { roomId, prompt, image, box, taken },
     { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
@@ -93,7 +93,7 @@ export type NoteToRead = { image: string; box: { x: number; y: number; width: nu
 /** Ask the AI to read handwriting: a text shape for each note it found words in, `read[i]` saying which note shape i is. */
 export async function aiHandwriting(roomId: string, notes: NoteToRead[], signal?: AbortSignal): Promise<GenerationResult & { read: number[] }> {
   const res = await axios.post(
-    `${API_URL}/ai/handwriting`,
+    `${AI_URL}/ai/handwriting`,
     { roomId, notes },
     { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
@@ -107,7 +107,7 @@ export async function aiHandwriting(roomId: string, notes: NoteToRead[], signal?
 /** Ask the AI to make an image from words, with your key's Images model. */
 export async function aiImage(roomId: string, prompt: string, signal?: AbortSignal): Promise<GenerationResult> {
   const res = await axios.post(
-    `${API_URL}/ai/image`,
+    `${AI_URL}/ai/image`,
     { roomId, prompt },
     { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
@@ -117,7 +117,7 @@ export async function aiImage(roomId: string, prompt: string, signal?: AbortSign
 /** Ask the AI for sticky notes about the board as `board` reads it, on the topic given, or about the board itself. */
 export async function aiBrainstorm(roomId: string, prompt: string, board: BoardDigest, signal?: AbortSignal): Promise<GenerationResult> {
   const res = await axios.post(
-    `${API_URL}/ai/brainstorm`,
+    `${AI_URL}/ai/brainstorm`,
     { roomId, prompt, board },
     { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
@@ -135,7 +135,7 @@ export async function aiTidy(
   signal?: AbortSignal
 ): Promise<{ ops: TidyOp[]; rejected: number }> {
   const res = await axios.post(
-    `${API_URL}/ai/tidy`,
+    `${AI_URL}/ai/tidy`,
     { roomId, prompt, boxes },
     { headers: { Authorization: `Bearer ${getToken()}` }, signal }
   );
@@ -147,13 +147,13 @@ export type ChatMessage = { id: number; role: "user" | "assistant"; text: string
 
 /** Your chat on a board, oldest first. Only you ever see it. */
 export async function getChat(roomId: string): Promise<ChatMessage[]> {
-  const res = await axios.get(`${API_URL}/ai/chat/${roomId}`, { headers: { Authorization: `Bearer ${getToken()}` } });
+  const res = await axios.get(`${AI_URL}/ai/chat/${roomId}`, { headers: { Authorization: `Bearer ${getToken()}` } });
   return res.data.messages;
 }
 
 /** Deletes your chat on a board, and nobody else's. */
 export async function clearChat(roomId: string): Promise<void> {
-  await axios.delete(`${API_URL}/ai/chat/${roomId}`, { headers: { Authorization: `Bearer ${getToken()}` } });
+  await axios.delete(`${AI_URL}/ai/chat/${roomId}`, { headers: { Authorization: `Bearer ${getToken()}` } });
 }
 
 export type WordsMode = "spelling" | "translate";
@@ -164,13 +164,13 @@ export async function aiWords(
   body: { mode: WordsMode; language?: string; items: { id: string; text: string }[] },
   signal?: AbortSignal
 ): Promise<{ changes: { id: string; text: string }[]; skipped: number }> {
-  const res = await axios.post(`${API_URL}/ai/words`, { roomId, ...body }, { headers: { Authorization: `Bearer ${getToken()}` }, signal });
+  const res = await axios.post(`${AI_URL}/ai/words`, { roomId, ...body }, { headers: { Authorization: `Bearer ${getToken()}` }, signal });
   return res.data;
 }
 
 /** Has the AI name an unnamed board from what's on it: the name it got, and the stand-in it replaced. */
 export async function aiTitle(roomId: string, board: BoardDigest): Promise<{ slug: string; previous: string }> {
-  const res = await axios.post(`${API_URL}/ai/title`, { roomId, board }, { headers: { Authorization: `Bearer ${getToken()}` } });
+  const res = await axios.post(`${AI_URL}/ai/title`, { roomId, board }, { headers: { Authorization: `Bearer ${getToken()}` } });
   return res.data;
 }
 
@@ -193,7 +193,7 @@ export async function aiAsk(
   onText: (text: string) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  const res = await fetch(`${API_URL}/ai/ask`, {
+  const res = await fetch(`${AI_URL}/ai/ask`, {
     method: "POST",
     headers: { Authorization: `Bearer ${getToken()}`, "Content-Type": "application/json" },
     body: JSON.stringify({ roomId, ...ask }),

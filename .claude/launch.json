@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "chalkline-stack",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--dir", "chalkline", "run", "dev"],
+      "port": 3000
+    }
+  ]
+}

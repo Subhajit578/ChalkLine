@@ -1,6 +1,6 @@
 /**
  * Tidy a selection: align, distribute and match sizes. Pure geometry on boxes;
- * the model only picks the operations (http-backend/src/ai/tidyTools.ts).
+ * the model only picks the operations (ai-backend/src/tidyTools.ts).
  */
 export type TidyOp =
   | { name: "align"; args: { edge: "left" | "center" | "right" | "top" | "middle" | "bottom" } }

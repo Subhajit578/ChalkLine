@@ -1,5 +1,5 @@
 import { prismaClient } from "@repo/db-package/client";
-import { TEMP_PREFIX, deleteObject, listOlderThan } from "./storage";
+import { TEMP_PREFIX, deleteObject, listOlderThan } from "@repo/backend-common/storage";
 
 // Cleans up after image uploads:
 //   abandoned uploads: bytes sent to tmp/ but never confirmed

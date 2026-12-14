@@ -14,6 +14,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 const API = process.env.API_URL ?? "http://localhost:3001";
+const AI = process.env.AI_URL ?? "http://localhost:3002";
 const WS = process.env.WS_URL ?? "ws://localhost:8080";
 
 let failures = 0;
@@ -40,7 +41,8 @@ async function api(method, path, options) {
 }
 
 async function send(method, path, { token, body } = {}) {
-  const res = await fetch(API + path, {
+  // AI routes and search are the AI server's
+  const res = await fetch((/^\/(ai|search)\b/.test(path) ? AI : API) + path, {
     method,
     headers: {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
@@ -511,7 +513,7 @@ async function main() {
     check("ask: a board past the size limit is refused", r.status === 400 && /too big/.test(r.data?.message), show(r));
     const stopper = new AbortController();
     await room();
-    const stopped = await fetch(`${API}/ai/ask`, {
+    const stopped = await fetch(`${AI}/ai/ask`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${D}` },
       body: JSON.stringify({ roomId: roomIdD, question: "Stop me partway", board }),
