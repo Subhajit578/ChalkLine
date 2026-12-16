@@ -26,7 +26,6 @@ export function AiChat({
   lines,
   asking,
   answer,
-  selectionCount,
   palette,
   canUndo,
   onUndo,
@@ -36,7 +35,6 @@ export function AiChat({
   /** what is being asked for right now, and the answer so far */
   asking: string | null;
   answer: string;
-  selectionCount: number;
   palette: Palette;
   canUndo: (undoId: string) => boolean;
   onUndo: (index: number) => void;
@@ -58,7 +56,7 @@ export function AiChat({
 
   if (lines === null) {
     return (
-      <p style={{ display: "flex", alignItems: "center", gap: 6, margin: 0, padding: "4px 2px", color: palette.panelMuted }}>
+      <p style={{ display: "flex", alignItems: "center", gap: 6, margin: "auto 0 0", padding: "4px 2px", color: palette.panelMuted }}>
         <Loader2 size={14} aria-hidden className="motion-safe:animate-spin" />
         Loading your chat…
       </p>
@@ -74,13 +72,10 @@ export function AiChat({
       aria-label="Your chat with ChalkLine AI"
       // read out once the answer is whole, not word by word
       aria-busy={asking !== null}
-      style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: "calc(60vh - 120px)", overflowY: "auto" }}
+      style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: 6, overflowY: "auto" }}
     >
-      {shown.length === 0 && (
-        <p style={{ margin: 0, padding: "4px 2px", color: palette.panelMuted }}>
-          Ask about what&apos;s on this board{selectionCount > 0 ? ", the selected shapes first" : ""}, or describe something to draw. Only you see this chat.
-        </p>
-      )}
+      {/* pushes a short chat down to the box, and gives way once it scrolls */}
+      <div aria-hidden style={{ flex: 1 }} />
       {shown.map((m, i) =>
         m.role === "done" ? (
           <p key={i} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, margin: 0, padding: "0 2px", fontSize: 12, color: palette.panelMuted }}>
@@ -104,7 +99,8 @@ export function AiChat({
               maxWidth: "85%",
               padding: "6px 10px",
               borderRadius: 10,
-              background: m.role === "user" ? `color-mix(in oklab, ${palette.accent} 16%, transparent)` : "transparent",
+              // over the panel's art, so each message sits on the panel's own colour
+              background: m.role === "user" ? `color-mix(in oklab, ${palette.accent} 16%, ${palette.panel})` : palette.panel,
               border: m.role === "user" ? "1px solid transparent" : `1px solid ${palette.panelBorder}`,
               whiteSpace: "pre-wrap",
               overflowWrap: "anywhere",

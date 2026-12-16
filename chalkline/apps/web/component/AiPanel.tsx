@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import axios from "axios";
-import { GripVertical, Sparkles, X } from "lucide-react";
+import { ArrowLeftRight, Sparkles, X } from "lucide-react";
 import type { Game } from "@/draw/Game";
 import {
   aiAnnotate,
@@ -25,11 +25,12 @@ import {
 import { visionCopy } from "@/draw/vision";
 import { notePicture } from "@/draw/exportBoard";
 import { firstNotes, HANDWRITING_STROKES } from "@/draw/handwriting";
-import type { Area } from "@/draw/placement";
+import { sidePanelSpot, type Area } from "@/draw/placement";
 import { THEMES } from "@/draw/theme";
 import { imageKeyOf, listAiKeys } from "@/lib/aiKeys";
 import { errorMessage, RequestFailed } from "@/lib/errors";
-import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
+import { DOCK_MARGIN, type Dock } from "./useDock";
+import { AiPanelArt, AiPanelHero, panelFonts } from "./AiPanelArt";
 import { AiChat, stopAnswer, type AiRequest, type Line } from "./AiChat";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { linkStyle, MAX_PROMPT, pillStyle, PromptBox } from "./PromptBox";
@@ -50,23 +51,24 @@ const REVIEWS = [
   { kind: "critique", label: "Critique", line: ["Critique this board", "Critique the selection"] },
 ] as const;
 
-// dark on a light board too, by choice
-const palette = THEMES.dark;
+// dark on a light board too, by choice, with the teal the rest of the app uses
+const palette = { ...THEMES.dark, panel: "rgba(24, 26, 31, 0.96)", panelMuted: "rgba(255, 255, 255, 0.62)", accent: "#2dd4bf" };
+// the arrow on teal
+const SEND_INK = "#0b0c0f";
+const PANEL_WIDTH = 380;
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const skipped = (n: number) => (n > 0 ? ` · ${n} skipped` : "");
 const done = (text: string, undoId: string | null): Line => ({ role: "done", text, ...(undoId && { undoId }) });
 
-/** As wide as a bar along the top or bottom, narrower down a side. */
-const widthOn = (edge: Dock["edge"]) => (edge === "top" || edge === "bottom" ? 520 : 340);
-
 /**
  * Ask ChalkLine AI: one private chat. A typed message goes to the model
  * first, which reads only its words and picks: draw it, answer it from the
  * board, or tidy the selected shapes. The buttons each do one thing. While
- * a request runs, nothing else can be sent. Docks to any edge the way the
- * toolbar does, and keeps clear of it; the board stays usable underneath -
- * you can change the selection while it is open.
+ * a request runs, nothing else can be sent. Runs the full height of the left
+ * or right side, clear of the toolbar and the top-right corner, and moves
+ * only to the other side; the board stays usable beside it - you can change
+ * the selection while it is open.
  */
 export function AiPanel({
   game,
@@ -93,7 +95,7 @@ export function AiPanel({
   viewport: { w: number; h: number };
   /** what it must not cover: the toolbar and the top-right corner */
   avoid: Area[];
-  /** where it was left last time, if it has been open before */
+  /** the side it was left on last time, if it has been open before */
   dock: Dock | null;
   onDock: (dock: Dock) => void;
   /** where the toolbar is on screen, so a new drawing is not put under it */
@@ -131,19 +133,16 @@ export function AiPanel({
   // whether the running request lit the "asking ChalkLine AI" badge, which only changes to the board do
   const lit = useRef(false);
   const taken = useRef<number | null>(null);
-  const {
-    ref: panel,
-    dock: docked,
-    dragging,
-    style: placed,
-    grip,
-  } = useDock<HTMLElement>({
-    // first time open: the bottom centre
-    initial: dock ?? { edge: "bottom", offset: (window.innerWidth - Math.min(widthOn("bottom"), window.innerWidth - 2 * DOCK_MARGIN)) / 2 },
-    viewport,
-    avoid,
-    onDock,
-  });
+  const panel = useRef<HTMLElement>(null);
+  // first time open: the right
+  const [side, setSide] = useState<"left" | "right">(dock?.edge === "left" ? "left" : "right");
+  const width = Math.min(PANEL_WIDTH, viewport.w - 2 * DOCK_MARGIN);
+  const spot = sidePanelSpot(side, width, { width: viewport.w, height: viewport.h }, DOCK_MARGIN, avoid);
+  const otherSide = side === "left" ? "right" : "left";
+  const swapSides = () => {
+    setSide(otherSide);
+    onDock({ edge: otherSide, offset: 0 });
+  };
   const field = useRef<HTMLTextAreaElement>(null);
   const keyLink = useRef<HTMLAnchorElement>(null);
   // focus goes back where it came from on close: ✨, or wherever "/" was pressed
@@ -154,6 +153,8 @@ export function AiPanel({
   };
 
   const busy = asking !== null;
+  // a conversation quiets the art and takes the headline's place
+  const settled = busy || (lines?.length ?? 0) > 0;
   const ready = lines !== null && !busy && !noKey;
   const tidyable = selectionCount >= 2;
   const canSend = ready && (tidyable || text.trim() !== "");
@@ -508,38 +509,31 @@ export function AiPanel({
         if (busy) abort.current?.abort();
         else close();
       }}
+      className={panelFonts}
       style={{
         ...surface,
-        ...placed,
+        position: "fixed",
+        top: spot.top,
+        bottom: spot.bottom,
+        [side]: spot.inset,
         // under the toolbar (30), whose menus open over it
         zIndex: 25,
-        width: `min(${widthOn(docked.edge)}px, calc(100vw - ${2 * DOCK_MARGIN}px))`,
+        width,
         boxSizing: "border-box",
         padding: 8,
         borderRadius: 12,
+        overflow: "hidden",
         display: "flex",
         flexDirection: "column",
         gap: 8,
+        fontFamily: "var(--font-space-grotesk), system-ui, sans-serif",
         fontSize: 13,
       }}
     >
+      <AiPanelArt accent={palette.accent} quiet={settled && !noKey} />
       <header style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <button
-          type="button"
-          aria-label="Move the AI panel: drag it to any edge, or press an arrow key"
-          title="Drag to move the panel"
-          {...grip}
-          style={{
-            display: "flex",
-            padding: 2,
-            background: "transparent",
-            border: "none",
-            color: palette.panelMuted,
-            cursor: dragging ? "grabbing" : "grab",
-            touchAction: "none",
-          }}
-        >
-          <GripVertical size={16} />
+        <button type="button" onClick={swapSides} aria-label={`Move the AI panel to the ${otherSide}`} title={`Move to the ${otherSide}`} style={quiet}>
+          <ArrowLeftRight size={16} />
         </button>
         <Sparkles size={16} aria-hidden color={palette.accent} />
         <span style={{ fontWeight: 600 }}>ChalkLine AI</span>
@@ -554,24 +548,34 @@ export function AiPanel({
       </header>
 
       {noKey ? (
-        <p style={{ margin: 0, padding: "4px 2px 6px", color: palette.panelMuted }}>
-          ChalkLine AI uses your own API key. Add one from the{" "}
-          <a ref={keyLink} href="/dashboard" style={{ color: palette.accent }}>
-            dashboard
-          </a>
-          : your account → AI keys.
-        </p>
+        <>
+          <AiPanelHero accent={palette.accent} muted={palette.panelMuted} line="Draw diagrams, screens and brainstorms, or ask about this board." />
+          <p style={{ margin: 0, padding: "4px 2px 6px", color: palette.panelMuted }}>
+            ChalkLine AI uses your own API key. Add one from the{" "}
+            <a ref={keyLink} href="/dashboard" style={{ color: palette.accent }}>
+              dashboard
+            </a>
+            : your account → AI keys.
+          </p>
+        </>
       ) : (
         <>
-          <AiChat
-            lines={lines}
-            asking={asking}
-            answer={answer}
-            selectionCount={selectionCount}
-            palette={palette}
-            canUndo={(id) => aiUndoable > 0 && game.canUndoGeneration(id)}
-            onUndo={undo}
-          />
+          {lines !== null && !settled ? (
+            <AiPanelHero
+              accent={palette.accent}
+              muted={palette.panelMuted}
+              line={`Ask about what's on this board${selectionCount > 0 ? ", the selected shapes first" : ""}, or describe something to draw. Only you see this chat.`}
+            />
+          ) : (
+            <AiChat
+              lines={lines}
+              asking={asking}
+              answer={answer}
+              palette={palette}
+              canUndo={(id) => aiUndoable > 0 && game.canUndoGeneration(id)}
+              onUndo={undo}
+            />
+          )}
 
           {picture && picture.description !== undefined && (
             <p style={{ margin: 0, paddingLeft: 2, fontSize: 12, color: palette.panelMuted, overflowWrap: "anywhere" }}>
@@ -805,8 +809,10 @@ export function AiPanel({
             busy={busy}
             label="Your message to ChalkLine AI: a question about the board, or something to draw"
             sendLabel="Send"
-            placeholder={tidyable ? "Ask, draw, or say how to tidy them. Enter alone tidies them" : "Ask about this board, or describe something to draw"}
+            // short enough for one line in the rounded box
+            placeholder={tidyable ? "Enter tidies them, or ask or draw" : "Ask about the board, or draw something"}
             palette={palette}
+            sendInk={SEND_INK}
           />
 
           <p

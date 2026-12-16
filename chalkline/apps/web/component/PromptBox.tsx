@@ -42,6 +42,7 @@ export function PromptBox({
   sendLabel,
   placeholder,
   palette,
+  sendInk = "#fff",
 }: {
   field: Ref<HTMLTextAreaElement>;
   value: string;
@@ -53,15 +54,30 @@ export function PromptBox({
   sendLabel: string;
   placeholder: string;
   palette: Palette;
+  /** the arrow on the Send button, readable on the accent */
+  sendInk?: string;
 }) {
   return (
-    <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+    // one rounded box with Send inside it; its border lights up while the text is focused
+    <div
+      className="prompt-pill"
+      style={{
+        display: "flex",
+        gap: 6,
+        alignItems: "flex-end",
+        padding: "5px 5px 5px 14px",
+        border: `1px solid ${palette.panelBorder}`,
+        borderRadius: 24,
+        background: palette.panel,
+        ["--prompt-ring" as string]: palette.accent,
+      }}
+    >
       <textarea
         ref={field}
         aria-label={label}
         value={value}
         maxLength={MAX_PROMPT}
-        rows={2}
+        rows={1}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
@@ -74,9 +90,14 @@ export function PromptBox({
           flex: 1,
           resize: "none",
           boxSizing: "border-box",
-          padding: 8,
-          border: `1px solid ${palette.panelBorder}`,
-          borderRadius: 8,
+          alignSelf: "center",
+          // grows with the text (and the placeholder) up to five lines, then scrolls
+          // React's style types don't know field-sizing yet
+          ...({ fieldSizing: "content" } as CSSProperties),
+          maxHeight: "calc(5 * 1.4em + 12px)",
+          padding: "6px 0",
+          border: "none",
+          outline: "none",
           background: "transparent",
           color: palette.panelText,
           font: "inherit",
@@ -94,12 +115,13 @@ export function PromptBox({
         style={{
           display: "grid",
           placeItems: "center",
-          width: 36,
-          height: 36,
+          flexShrink: 0,
+          width: 34,
+          height: 34,
           border: "none",
           borderRadius: 999,
           background: palette.accent,
-          color: "#fff",
+          color: sendInk,
           opacity: canSend ? 1 : 0.4,
           cursor: canSend ? "pointer" : "default",
         }}

@@ -127,3 +127,32 @@ export function takenNear(box: Area, others: readonly Area[]): { x: number; y: n
     .slice(0, ANNOTATE_TAKEN)
     .map((o) => ({ x: o.left, y: o.top, width: Math.max(1, o.right - o.left), height: Math.max(1, o.bottom - o.top) }));
 }
+
+/**
+ * Where the AI panel sits down the `side` of a `view`, the full height: beside
+ * a bar that runs down that same side, and below or above anything else in
+ * its column, such as the toolbar across the top or the top-right corner.
+ */
+export function sidePanelSpot(
+  side: "left" | "right",
+  width: number,
+  view: { width: number; height: number },
+  margin: number,
+  avoid: Area[]
+): { inset: number; top: number; bottom: number } {
+  const gap = 8;
+  // how far in from the panel's side each one starts and ends
+  const span = (a: Area) => (side === "left" ? { near: a.left, far: a.right } : { near: view.width - a.right, far: view.width - a.left });
+  const tall = (a: Area) => a.bottom - a.top > view.height / 2;
+  let inset = margin;
+  for (const a of avoid) if (tall(a) && span(a).near < inset + width) inset = Math.max(inset, span(a).far + gap);
+  let top = margin;
+  let bottom = margin;
+  for (const a of avoid) {
+    const { near, far } = span(a);
+    if (tall(a) || far <= inset || near >= inset + width) continue;
+    if (a.top + a.bottom < view.height) top = Math.max(top, a.bottom + gap);
+    else bottom = Math.max(bottom, view.height - a.top + gap);
+  }
+  return { inset, top, bottom };
+}
