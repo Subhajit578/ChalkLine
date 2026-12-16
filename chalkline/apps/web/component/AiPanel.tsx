@@ -1,54 +1,76 @@
 "use client";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import axios from "axios";
 import { GripVertical, Sparkles, X } from "lucide-react";
 import type { Game } from "@/draw/Game";
-import { aiAnnotate, aiBrainstorm, aiDraw, aiHandwriting, aiImage, aiTidy, aiWords, imageDescription, type GenerationResult, type NoteToRead, type WordsMode } from "@/draw/http";
+import {
+  aiAnnotate,
+  aiAsk,
+  aiBrainstorm,
+  aiDraw,
+  aiHandwriting,
+  aiImage,
+  aiPick,
+  aiTidy,
+  aiWords,
+  clearChat,
+  getChat,
+  imageDescription,
+  type AskKind,
+  type GenerationResult,
+  type NoteToRead,
+  type WordsMode,
+} from "@/draw/http";
 import { visionCopy } from "@/draw/vision";
 import { notePicture } from "@/draw/exportBoard";
 import { firstNotes, HANDWRITING_STROKES } from "@/draw/handwriting";
 import type { Area } from "@/draw/placement";
-import type { Palette } from "@/draw/theme";
+import { THEMES } from "@/draw/theme";
 import { imageKeyOf, listAiKeys } from "@/lib/aiKeys";
 import { errorMessage, RequestFailed } from "@/lib/errors";
 import { DOCK_MARGIN, useDock, type Dock } from "./useDock";
-import { AiChat, type AiRequest } from "./AiChat";
+import { AiChat, stopAnswer, type AiRequest, type Line } from "./AiChat";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { linkStyle, MAX_PROMPT, pillStyle, PromptBox } from "./PromptBox";
 
-type Tab = "draw" | "ask";
-// the tab last used, and the language last translated into, while the page is open
-let lastTab: Tab = "draw";
+// the language last translated into, while the page is open
 let lastLanguage = "";
+// each board's chat as this page has it: what a change to the board did is never saved, so it lasts until a reload
+const chats = new Map<string, Line[]>();
 
 const LANGUAGES = [
   "Arabic", "Bengali", "Chinese (Simplified)", "Chinese (Traditional)", "Dutch", "English", "French", "German", "Greek", "Hebrew", "Hindi",
   "Indonesian", "Italian", "Japanese", "Korean", "Polish", "Portuguese", "Russian", "Spanish", "Swedish", "Thai", "Turkish", "Ukrainian", "Vietnamese",
 ];
 
-type Status =
-  | { kind: "idle" }
-  | { kind: "busy" }
-  // undoId: the AI action the message is about, which the Undo beside it takes back
-  | { kind: "done"; message: string; undoId: string | null }
-  | { kind: "error"; message: string };
+// the buttons that ask about the board, and the line each puts in the chat: of the board, or of the selection
+const REVIEWS = [
+  { kind: "summary", label: "Summarise", line: ["Summarise this board", "Summarise the selection"] },
+  { kind: "critique", label: "Critique", line: ["Critique this board", "Critique the selection"] },
+] as const;
+
+// dark on a light board too, by choice
+const palette = THEMES.dark;
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const skipped = (n: number) => (n > 0 ? ` · ${n} skipped` : "");
+const done = (text: string, undoId: string | null): Line => ({ role: "done", text, ...(undoId && { undoId }) });
 
 /** As wide as a bar along the top or bottom, narrower down a side. */
 const widthOn = (edge: Dock["edge"]) => (edge === "top" || edge === "bottom" ? 520 : 340);
 
 /**
- * Ask ChalkLine AI. Draw: with nothing selected it draws what you describe;
- * with two or more shapes selected it tidies them. Ask: a private chat about
- * the board. Docks to any edge the way the
+ * Ask ChalkLine AI: one private chat. A typed message goes to the model
+ * first, which reads only its words and picks: draw it, answer it from the
+ * board, or tidy the selected shapes. The buttons each do one thing. While
+ * a request runs, nothing else can be sent. Docks to any edge the way the
  * toolbar does, and keeps clear of it; the board stays usable underneath -
  * you can change the selection while it is open.
  */
 export function AiPanel({
   game,
   roomId,
-  palette,
   selectionCount,
   selectionKey,
   aiUndoable,
@@ -63,11 +85,10 @@ export function AiPanel({
 }: {
   game: Game;
   roomId: string;
-  palette: Palette;
   selectionCount: number;
   /** changes whenever the selection does */
   selectionKey: number;
-  /** AI actions this tab can take back; the toolbar's undo changes it, and the panel's Undo is checked again */
+  /** AI actions this tab can take back; the toolbar's undo changes it, and the chat's Undo is checked again */
   aiUndoable: number;
   viewport: { w: number; h: number };
   /** what it must not cover: the toolbar and the top-right corner */
@@ -78,14 +99,20 @@ export function AiPanel({
   /** where the toolbar is on screen, so a new drawing is not put under it */
   toolbar: Area | null;
   onClose: () => void;
-  /** a summary asked for from outside (the changes note), which the Ask tab runs */
+  /** a summary asked for from outside (the changes note), which the chat runs */
   request?: AiRequest | null;
   onRequestTaken?: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>(() => (request ? "ask" : lastTab));
-  const tabIds = useId();
+  const ids = useId();
   const [text, setText] = useState("");
-  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const [lines, setLines] = useState<Line[] | null>(() => chats.get(roomId) ?? null);
+  // the request running: its line in the chat, what it is doing, and its answer so far
+  const [asking, setAsking] = useState<string | null>(null);
+  const [doing, setDoing] = useState("");
+  const [answer, setAnswer] = useState("");
+  // the line under the box: a hint, or why the last request failed
+  const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [using, setUsing] = useState("");
   // which key and model Image… will spend on, which needn't be the default one; empty until the keys have loaded
   const [imageWith, setImageWith] = useState("");
@@ -101,6 +128,9 @@ export function AiPanel({
   // whether the selection holds pencil strokes, which Handwriting to text reads
   const [handwritten, setHandwritten] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  // whether the running request lit the "asking ChalkLine AI" badge, which only changes to the board do
+  const lit = useRef(false);
+  const taken = useRef<number | null>(null);
   const {
     ref: panel,
     dock: docked,
@@ -116,7 +146,6 @@ export function AiPanel({
   });
   const field = useRef<HTMLTextAreaElement>(null);
   const keyLink = useRef<HTMLAnchorElement>(null);
-  const lastSent = useRef<string | null>(null);
   // focus goes back where it came from on close: ✨, or wherever "/" was pressed
   const opener = useRef(document.activeElement as HTMLElement | null);
   const close = () => {
@@ -124,26 +153,13 @@ export function AiPanel({
     onClose();
   };
 
-  const mode = selectionCount >= 2 ? "tidy" : "draw";
-  const busy = status.kind === "busy";
-  const canSend = !busy && !noKey && (mode === "tidy" || text.trim() !== "");
-
-  // a drawing prompt already sent must not become a tidy instruction (or the other way round)
-  useEffect(() => {
-    setText((current) => (current === lastSent.current ? "" : current));
-  }, [mode]);
-
-  const pick = (next: Tab) => {
-    lastTab = next;
-    setTab(next);
-  };
-
-  // Ask focuses its own box
-  useEffect(() => {
-    if (tab === "draw") field.current?.focus();
-  }, [tab]);
+  const busy = asking !== null;
+  const ready = lines !== null && !busy && !noKey;
+  const tidyable = selectionCount >= 2;
+  const canSend = ready && (tidyable || text.trim() !== "");
 
   useEffect(() => {
+    field.current?.focus();
     let cancelled = false;
     listAiKeys()
       .then((keys) => {
@@ -166,6 +182,27 @@ export function AiPanel({
       abort.current?.abort();
     };
   }, []);
+
+  // the saved questions and answers, the first time this page opens the chat
+  useEffect(() => {
+    if (chats.has(roomId)) return;
+    let cancelled = false;
+    getChat(roomId)
+      .then((saved) => {
+        if (cancelled) return;
+        const history = saved.map(({ role, text }) => ({ role, text }));
+        chats.set(roomId, history);
+        setLines(history);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLines([]);
+        setNote({ text: errorMessage(err, "Could not load your chat"), error: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId]);
 
   useEffect(() => {
     setHandwritten(game.hasHandwriting());
@@ -193,47 +230,106 @@ export function AiPanel({
     if (noKey) keyLink.current?.focus();
   }, [noKey]);
 
-  // a request goes to Ask, or nowhere without a key
+  // a summary asked for from outside runs once the chat is ready for it, or nowhere without a key
   useEffect(() => {
     if (!request) return;
-    if (noKey) onRequestTaken?.();
-    else {
-      lastTab = "ask";
-      setTab("ask");
-    }
-  }, [request, noKey, onRequestTaken]);
+    if (noKey) return onRequestTaken?.();
+    if (!ready || taken.current === request.id) return;
+    taken.current = request.id;
+    onRequestTaken?.();
+    void begin(request.question, (signal) => answerOf(request.question, "summary", signal, request.focus));
+    // begin is a fresh function each render; `taken` keeps this to once per request
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request, ready, noKey, onRequestTaken]);
 
-  async function send() {
-    if (!canSend) return;
-    // a clicked Send would otherwise keep focus, and Backspace there deletes the selection on the board
+  // this page's copy, or what is on screen when a hot reload in development has emptied the copy
+  const current = () => chats.get(roomId) ?? lines ?? [];
+
+  /** The chat as it is now, for this page and on screen. */
+  function rewrite(next: Line[]) {
+    chats.set(roomId, next);
+    setLines(next);
+  }
+
+  /**
+   * One request from the panel. What was asked shows in the chat at once and
+   * stays, with what came of it; a failure says why under the box instead,
+   * and gives typed words back to try again.
+   */
+  async function begin(said: string, work: (signal: AbortSignal) => Promise<Line>, typed = "") {
+    // a clicked button would otherwise keep focus, and Backspace there deletes the selection on the board
     field.current?.focus();
-    const sent = text;
-    const instruction = text.trim();
     const controller = new AbortController();
     abort.current = controller;
-    setStatus({ kind: "busy" });
-    game.setAiBusy(true);
+    setAsking(said);
+    setDoing("Thinking…");
+    setAnswer("");
+    setNote(null);
     try {
-      if (mode === "tidy") {
-        const { ids, boxes } = game.tidyTarget();
-        const { ops, rejected } = await aiTidy(roomId, instruction, boxes, controller.signal);
-        const { count: moved, undoId } = game.applyTidy(ops, ids);
-        setStatus({ kind: "done", message: moved > 0 ? `Tidied ${count(moved, "shape")}${skipped(rejected)}` : "They were already tidy", undoId });
-      } else {
-        const { message, undoId } = place(await aiDraw(roomId, instruction, controller.signal));
-        setStatus({ kind: "done", message, undoId });
-      }
-      lastSent.current = sent;
+      const outcome = await work(controller.signal);
+      rewrite([...current(), { role: "user", text: said }, outcome]);
     } catch (err) {
-      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
+      if (typed) setText((current) => current || typed);
+      if (!controller.signal.aborted && !axios.isCancel(err)) setNote({ text: errorMessage(err, "Could not reach ChalkLine AI"), error: true });
     } finally {
-      game.setAiBusy(false);
+      if (lit.current) game.setAiBusy(false);
+      lit.current = false;
+      setAsking(null);
+      setAnswer("");
       abort.current = null;
     }
   }
 
+  /** A request that will change the board: say so under the box, and to everyone on the board. */
+  function changing(what: string) {
+    setDoing(what);
+    lit.current = true;
+    game.setAiBusy(true);
+  }
+
+  /** The answer to a question about the board, shown as it's written. Stopped partway, what arrived is kept, marked, as the server keeps it. */
+  async function answerOf(question: string, kind: AskKind, signal: AbortSignal, focus?: string[]): Promise<Line> {
+    let said = "";
+    try {
+      const board = game.boardDigest(focus && new Set(focus));
+      await aiAsk(roomId, { question, board, kind }, (piece) => {
+        setDoing("Answering…");
+        setAnswer((said += piece));
+      }, signal);
+      return { role: "assistant", text: said.trim() };
+    } catch (err) {
+      if (signal.aborted && said.trim()) return { role: "assistant", text: `${said.trim()} (stopped)` };
+      throw err;
+    }
+  }
+
+  /** A typed message: the model picks what it asks for, then that runs. Enter alone with shapes selected just tidies them. */
+  function send() {
+    if (!canSend) return;
+    const typed = text.trim();
+    setText("");
+    // read now: the selection may change while the pick is made
+    const target = tidyable ? game.tidyTarget() : null;
+    void begin(
+      typed || `Tidy the ${count(selectionCount, "selected shape")}`,
+      async (signal) => {
+        const pick = typed ? await aiPick(typed, target !== null, signal) : "tidy";
+        if (pick === "ask") return answerOf(typed, "ask", signal);
+        if (pick === "tidy" && target) {
+          changing("Tidying…");
+          const { ops, rejected } = await aiTidy(roomId, typed, target.boxes, signal);
+          const { count: moved, undoId } = game.applyTidy(ops, target.ids);
+          return done(moved > 0 ? `Tidied ${count(moved, "shape")}${skipped(rejected)}` : "They were already tidy", undoId);
+        }
+        changing("Drawing…");
+        return place(await aiDraw(roomId, typed, signal));
+      },
+      typed,
+    );
+  }
+
   /** A drawing put on the board beside what's there, in the part of the screen the panel and toolbar leave free, and what to say about it. */
-  function place(result: GenerationResult, anchor?: { id: string; x: number; y: number }) {
+  function place(result: GenerationResult, anchor?: { id: string; x: number; y: number }): Line {
     const covered = [panel.current?.getBoundingClientRect(), toolbar].filter((area): area is Area => area != null);
     const { count: drawn, undoId } = game.applyGeneration(result, covered, anchor);
     // notes and labels are the tinted boxes, counted as such however they were asked for
@@ -243,95 +339,64 @@ export function AiPanel({
       : result.diagram === "annotations" ? `Labelled ${count(notes, "part")}`
       : result.diagram === "sticky_notes" ? `Added ${count(notes, "note")}`
       : `Drew ${count(drawn, "shape")}`;
-    return { message: `${what}${skipped(result.rejected)}`, undoId };
+    return done(`${what}${skipped(result.rejected)}`, undoId);
+  }
+
+  /** A hint under the box, for a button that had nothing to send. */
+  function hint(text: string) {
+    field.current?.focus();
+    setNote({ text, error: false });
   }
 
   /** Brainstorm: sticky notes about the board, the selection marked as what they're about, on the topic typed. */
-  async function brainstorm(about: string) {
-    if (busy || noKey) return;
-    field.current?.focus();
+  function brainstorm(about: string) {
+    if (!ready) return;
     const board = game.boardDigest();
-    if (!about && board.nodes.length + board.sequences.length + board.words.length === 0) {
-      setStatus({ kind: "done", message: "Say what to brainstorm about, or draw something first", undoId: null });
-      return;
-    }
-    const controller = new AbortController();
-    abort.current = controller;
-    setStatus({ kind: "busy" });
-    game.setAiBusy(true);
-    try {
-      const { message, undoId } = place(await aiBrainstorm(roomId, about, board, controller.signal));
-      setStatus({ kind: "done", message, undoId });
-    } catch (err) {
-      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
-    } finally {
-      game.setAiBusy(false);
-      abort.current = null;
-    }
+    if (!about && board.nodes.length + board.sequences.length + board.words.length === 0) return hint("Say what to brainstorm about, or draw something first");
+    void begin(about ? `Brainstorm: ${about}` : `Brainstorm about ${selectionCount > 0 ? "the selection" : "this board"}`, async (signal) => {
+      changing("Brainstorming…");
+      return place(await aiBrainstorm(roomId, about, board, signal));
+    });
   }
 
   /** Image…: a picture made from words with your key's Images model, placed like a drawing. */
-  async function makeImage(prompt: string) {
-    if (busy || noKey) return;
-    field.current?.focus();
-    const controller = new AbortController();
-    abort.current = controller;
-    setStatus({ kind: "busy" });
-    game.setAiBusy(true);
-    try {
-      const { message, undoId } = place(await aiImage(roomId, prompt, controller.signal));
-      setStatus({ kind: "done", message, undoId });
-    } catch (err) {
-      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
-    } finally {
-      game.setAiBusy(false);
-      abort.current = null;
-    }
+  function makeImage(prompt: string) {
+    if (!ready) return;
+    void begin(`Image: ${prompt}`, async (signal) => {
+      changing("Making the image…");
+      return place(await aiImage(roomId, prompt, signal));
+    });
   }
 
   /** Annotate…: labels for the selected image's parts beside it, each with an arrow, from a copy at a size models read whole. */
-  async function annotate(what: string) {
-    if (busy || noKey) return;
-    field.current?.focus();
-    const controller = new AbortController();
-    abort.current = controller;
-    setStatus({ kind: "busy" });
-    game.setAiBusy(true);
-    try {
+  function annotate(what: string) {
+    if (!ready) return;
+    void begin(what ? `Annotate: ${what}` : "Annotate the image", async (signal) => {
+      changing("Labelling…");
       const target = await game.annotateTarget();
       if (!target) throw new RequestFailed("That image couldn't be loaded, so it can't be annotated");
       const copy = await visionCopy(target.bitmap).catch(() => {
         throw new RequestFailed("This browser couldn't prepare that image");
       });
-      const result = await aiAnnotate(roomId, what, copy, target.box, target.taken, controller.signal);
-      const { message, undoId } = place(result, { id: target.id, x: target.box.x, y: target.box.y });
-      setStatus({ kind: "done", message, undoId });
-    } catch (err) {
-      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
-    } finally {
-      game.setAiBusy(false);
-      abort.current = null;
-    }
+      const result = await aiAnnotate(roomId, what, copy, target.box, target.taken, signal);
+      return place(result, { id: target.id, x: target.box.x, y: target.box.y });
+    });
   }
 
   /** Handwriting to text: each selected note read from a picture of its strokes alone, and typed where it was in their place. */
-  async function handwriting() {
-    if (busy || noKey) return;
-    field.current?.focus();
+  function handwriting() {
+    if (!ready) return;
     const all = game.handwritingNotes();
     const notes = firstNotes(all);
     if (notes.length === 0) {
-      const message = all[0]
-        ? `That note has ${all[0].strokes.length} strokes, more than can be typed out at once (${HANDWRITING_STROKES}) - select part of it`
-        : "No handwriting in the selection";
-      setStatus({ kind: "done", message, undoId: null });
-      return;
+      return hint(
+        all[0]
+          ? `That note has ${all[0].strokes.length} strokes, more than can be typed out at once (${HANDWRITING_STROKES}) - select part of it`
+          : "No handwriting in the selection",
+      );
     }
-    const controller = new AbortController();
-    abort.current = controller;
-    setStatus({ kind: "busy" });
-    game.setAiBusy(true);
-    try {
+    void begin("Handwriting to text", async (signal) => {
+      changing("Reading the handwriting…");
       const sent: NoteToRead[] = [];
       for (const { strokes, box, color } of notes) {
         const image = await notePicture(strokes).catch(() => {
@@ -339,7 +404,7 @@ export function AiPanel({
         });
         sent.push({ image, box, color });
       }
-      const result = await aiHandwriting(roomId, sent, controller.signal);
+      const result = await aiHandwriting(roomId, sent, signal);
       const { count: typed, undoId } = game.applyHandwriting(result, notes);
       const blank = notes.length - result.shapes.length;
       const changed = result.shapes.length - typed;
@@ -349,44 +414,53 @@ export function AiPanel({
         changed > 0 && `${changed} changed meanwhile`,
         all.length > notes.length && `did ${notes.length} of ${all.length} - press again for the rest`,
       ];
-      setStatus({ kind: "done", message: message.filter(Boolean).join(" · "), undoId });
-    } catch (err) {
-      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
-    } finally {
-      game.setAiBusy(false);
-      abort.current = null;
-    }
+      return done(message.filter(Boolean).join(" · "), undoId);
+    });
   }
 
   /** Fix spelling or Translate: the words on the selection, or else the board, changed in place for everyone. */
-  async function words(wordsMode: WordsMode, into?: string) {
-    if (busy || noKey) return;
-    // the button is disabled while this runs, which would drop focus onto the board
-    field.current?.focus();
+  function words(wordsMode: WordsMode, into?: string) {
+    if (!ready) return;
     const { items, total } = game.wordsTarget();
-    const where = selectionCount > 0 ? "in the selection" : "on the board";
-    if (items.length === 0) {
-      setStatus({ kind: "done", message: `No words ${where} to ${wordsMode === "spelling" ? "check" : "translate"}`, undoId: null });
-      return;
-    }
-    const controller = new AbortController();
-    abort.current = controller;
-    setStatus({ kind: "busy" });
-    game.setAiBusy(true);
-    try {
-      const { changes, skipped: unanswered } = await aiWords(roomId, { mode: wordsMode, language: into, items }, controller.signal);
+    const scope = selectionCount > 0 ? "the selection" : "the board";
+    if (items.length === 0) return hint(`No words ${selectionCount > 0 ? "in" : "on"} ${scope} to ${wordsMode === "spelling" ? "check" : "translate"}`);
+    void begin(wordsMode === "spelling" ? `Fix the spelling of ${scope}` : `Translate ${scope} into ${into}`, async (signal) => {
+      changing(wordsMode === "spelling" ? "Checking the spelling…" : "Translating…");
+      const { changes, skipped: unanswered } = await aiWords(roomId, { mode: wordsMode, language: into, items }, signal);
       const { count: changed, undoId } = game.applyWords(changes, new Map(items.map((i) => [i.id, i.text])));
-      const done =
+      const result =
         wordsMode === "spelling"
           ? changed > 0 ? `Fixed ${count(changed, "shape")}` : "No spelling mistakes found"
           : changed > 0 ? `Translated ${count(changed, "shape")} into ${into}` : `Nothing needed translating into ${into}`;
       const rest = total > items.length ? ` · did ${items.length} of ${total} - select the rest to do them` : "";
-      setStatus({ kind: "done", message: `${done}${skipped(unanswered)}${rest}`, undoId });
+      return done(`${result}${skipped(unanswered)}${rest}`, undoId);
+    });
+  }
+
+  function undo(index: number) {
+    const id = lines?.[index]?.undoId;
+    if (!id) return;
+    const undone = game.undoGeneration(id);
+    // held off while earlier changes are saved: a toast says so, and this Undo stays
+    if (!undone && game.canUndoGeneration(id)) return;
+    rewrite(current().map((line, i) => (i === index ? { role: line.role, text: `${line.text} · ${undone ? "undone" : "nothing left to undo"}` } : line)));
+    field.current?.focus();
+  }
+
+  function closeConfirm() {
+    setConfirming(false);
+    field.current?.focus();
+  }
+
+  async function clear() {
+    closeConfirm();
+    stopAnswer();
+    try {
+      await clearChat(roomId);
+      rewrite([]);
+      setNote(null);
     } catch (err) {
-      setStatus(axios.isCancel(err) ? { kind: "idle" } : { kind: "error", message: errorMessage(err, "Could not reach ChalkLine AI") });
-    } finally {
-      game.setAiBusy(false);
-      abort.current = null;
+      setNote({ text: errorMessage(err, "Could not clear your chat"), error: true });
     }
   }
 
@@ -395,6 +469,8 @@ export function AiPanel({
     border: `1px solid ${palette.panelBorder}`,
     color: palette.panelText,
     backdropFilter: "blur(8px)",
+    // the browser's own parts too: focus ring, placeholder, scrollbar
+    colorScheme: "dark",
   };
   const quiet: CSSProperties = {
     display: "grid",
@@ -419,16 +495,6 @@ export function AiPanel({
     font: "inherit",
     fontSize: 12,
   };
-  const tabStyle = (on: boolean): CSSProperties => ({
-    padding: "2px 8px",
-    border: "none",
-    borderRadius: 6,
-    background: on ? `color-mix(in oklab, ${palette.accent} 16%, transparent)` : "transparent",
-    color: on ? palette.panelText : palette.panelMuted,
-    font: "inherit",
-    fontWeight: on ? 600 : 400,
-    cursor: "pointer",
-  });
 
   return (
     <section
@@ -476,28 +542,7 @@ export function AiPanel({
           <GripVertical size={16} />
         </button>
         <Sparkles size={16} aria-hidden color={palette.accent} />
-        <div role="tablist" aria-label="ChalkLine AI" style={{ display: "flex", gap: 2 }}>
-          {(["draw", "ask"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              id={`${tabIds}-${t}`}
-              aria-selected={tab === t}
-              aria-controls={`${tabIds}-panel`}
-              tabIndex={tab === t ? 0 : -1}
-              onClick={() => pick(t)}
-              onKeyDown={(e) => {
-                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-                e.preventDefault();
-                pick(t === "draw" ? "ask" : "draw");
-              }}
-              style={tabStyle(tab === t)}
-            >
-              {t === "ask" ? "Ask" : mode === "tidy" ? `Tidy ${count(selectionCount, "shape")}` : "Draw"}
-            </button>
-          ))}
-        </div>
+        <span style={{ fontWeight: 600 }}>ChalkLine AI</span>
         <span
           style={{ flex: 1, minWidth: 0, fontSize: 12, color: palette.panelMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
         >
@@ -508,298 +553,322 @@ export function AiPanel({
         </button>
       </header>
 
-      <div role="tabpanel" id={`${tabIds}-panel`} aria-labelledby={`${tabIds}-${tab}`} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {noKey ? (
-          <p style={{ margin: 0, padding: "4px 2px 6px", color: palette.panelMuted }}>
-            ChalkLine AI uses your own API key. Add one from the{" "}
-            <a ref={keyLink} href="/dashboard" style={{ color: palette.accent }}>
-              dashboard
-            </a>
-            : your account → AI keys.
-          </p>
-        ) : tab === "ask" ? (
-          <AiChat game={game} roomId={roomId} palette={palette} selectionCount={selectionCount} request={request} onRequestTaken={onRequestTaken} />
-        ) : (
-          <>
-            <PromptBox
-              field={field}
-              value={text}
-              onChange={setText}
-              onSend={() => void send()}
-              canSend={canSend}
-              busy={busy}
-              label={mode === "tidy" ? "How to tidy the selected shapes" : "What to draw"}
-              sendLabel={mode === "tidy" ? "Tidy" : "Draw"}
-              placeholder={mode === "tidy" ? "How should they line up? Enter alone just tidies them" : "Describe a diagram, screen or brainstorm"}
-              palette={palette}
-            />
+      {noKey ? (
+        <p style={{ margin: 0, padding: "4px 2px 6px", color: palette.panelMuted }}>
+          ChalkLine AI uses your own API key. Add one from the{" "}
+          <a ref={keyLink} href="/dashboard" style={{ color: palette.accent }}>
+            dashboard
+          </a>
+          : your account → AI keys.
+        </p>
+      ) : (
+        <>
+          <AiChat
+            lines={lines}
+            asking={asking}
+            answer={answer}
+            selectionCount={selectionCount}
+            palette={palette}
+            canUndo={(id) => aiUndoable > 0 && game.canUndoGeneration(id)}
+            onUndo={undo}
+          />
 
-            {picture && picture.description !== undefined && (
-              <p style={{ margin: 0, paddingLeft: 2, fontSize: 12, color: palette.panelMuted, overflowWrap: "anywhere" }}>
-                {picture.description ? `This image: ${picture.description}` : "This image isn't described yet."}
-              </p>
-            )}
+          {picture && picture.description !== undefined && (
+            <p style={{ margin: 0, paddingLeft: 2, fontSize: 12, color: palette.panelMuted, overflowWrap: "anywhere" }}>
+              {picture.description ? `This image: ${picture.description}` : "This image isn't described yet."}
+            </p>
+          )}
 
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            {REVIEWS.map((r) => (
+              <button
+                key={r.kind}
+                type="button"
+                disabled={!ready}
+                onClick={() => {
+                  const line = r.line[selectionCount > 0 ? 1 : 0];
+                  void begin(line, (signal) => answerOf(line, r.kind, signal));
+                }}
+                style={pillStyle(palette, ready)}
+              >
+                {r.label}
+                {selectionCount > 0 ? " selection" : ""}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={!ready}
+              onClick={() => words("spelling")}
+              title={`Fix the spelling of the words ${selectionCount > 0 ? "in the selection" : "on the board"}`}
+              style={pillStyle(palette, ready)}
+            >
+              Fix spelling
+            </button>
+            {language === null ? (
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => void words("spelling")}
-                title={`Fix the spelling of the words ${selectionCount > 0 ? "in the selection" : "on the board"}`}
-                style={pillStyle(palette, !busy)}
+                disabled={!ready}
+                onClick={() => {
+                  setTopic(null);
+                  setImagePrompt(null);
+                  setLabelWhat(null);
+                  setLanguage(lastLanguage);
+                }}
+                title={`Translate the words ${selectionCount > 0 ? "in the selection" : "on the board"}`}
+                style={pillStyle(palette, ready)}
               >
-                Fix spelling
+                Translate…
               </button>
-              {language === null ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setTopic(null);
-                    setImagePrompt(null);
-                    setLabelWhat(null);
-                    setLanguage(lastLanguage);
-                  }}
-                  title={`Translate the words ${selectionCount > 0 ? "in the selection" : "on the board"}`}
-                  style={pillStyle(palette, !busy)}
-                >
-                  Translate…
-                </button>
-              ) : (
-                <input
-                  autoFocus
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  onBlur={() => setLanguage((current) => (current?.trim() ? current : null))}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
-                    if (e.key === "Escape") {
-                      // closes the field, not the panel
-                      e.stopPropagation();
-                      setLanguage(null);
-                      field.current?.focus();
-                    } else if (e.key === "Enter" && language.trim().length >= 2) {
-                      e.preventDefault();
-                      lastLanguage = language.trim();
-                      setLanguage(null);
-                      void words("translate", lastLanguage);
-                    }
-                  }}
-                  list={`${tabIds}-languages`}
-                  maxLength={40}
-                  aria-label="Language to translate into, then Enter"
-                  placeholder="Into which language? Enter"
-                  style={fieldStyle}
-                />
-              )}
-              {topic === null ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
+            ) : (
+              <input
+                autoFocus
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                onBlur={() => setLanguage((current) => (current?.trim() ? current : null))}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape") {
+                    // closes the field, not the panel
+                    e.stopPropagation();
                     setLanguage(null);
-                    setImagePrompt(null);
-                    setLabelWhat(null);
-                    setTopic("");
-                  }}
-                  title={`Sticky notes about ${selectionCount > 0 ? "the selection" : "the board"}`}
-                  style={pillStyle(palette, !busy)}
-                >
-                  Brainstorm…
-                </button>
-              ) : (
+                    field.current?.focus();
+                  } else if (e.key === "Enter" && language.trim().length >= 2) {
+                    e.preventDefault();
+                    lastLanguage = language.trim();
+                    setLanguage(null);
+                    words("translate", lastLanguage);
+                  }
+                }}
+                list={`${ids}-languages`}
+                maxLength={40}
+                aria-label="Language to translate into, then Enter"
+                placeholder="Into which language? Enter"
+                style={fieldStyle}
+              />
+            )}
+            {topic === null ? (
+              <button
+                type="button"
+                disabled={!ready}
+                onClick={() => {
+                  setLanguage(null);
+                  setImagePrompt(null);
+                  setLabelWhat(null);
+                  setTopic("");
+                }}
+                title={`Sticky notes about ${selectionCount > 0 ? "the selection" : "the board"}`}
+                style={pillStyle(palette, ready)}
+              >
+                Brainstorm…
+              </button>
+            ) : (
+              <input
+                autoFocus
+                value={topic}
+                onChange={(e) => setTopic(e.target.value)}
+                onBlur={() => setTopic((current) => (current?.trim() ? current : null))}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape") {
+                    // closes the field, not the panel
+                    e.stopPropagation();
+                    setTopic(null);
+                    field.current?.focus();
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    const about = topic.trim();
+                    setTopic(null);
+                    brainstorm(about);
+                  }
+                }}
+                maxLength={MAX_PROMPT}
+                aria-label="What to brainstorm about, then Enter; Enter alone brainstorms about the board"
+                placeholder="About what? Enter"
+                style={fieldStyle}
+              />
+            )}
+            {imagePrompt === null ? (
+              <button
+                type="button"
+                disabled={!ready}
+                onClick={() => {
+                  setLanguage(null);
+                  setTopic(null);
+                  setLabelWhat(null);
+                  setImagePrompt("");
+                }}
+                title={imageWith ? `An image made from words. ${imageWith}` : "An image made from words, with your key's Images model"}
+                style={pillStyle(palette, ready)}
+              >
+                Image…
+              </button>
+            ) : (
+              <>
                 <input
                   autoFocus
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                  onBlur={() => setTopic((current) => (current?.trim() ? current : null))}
+                  aria-describedby={imageWith ? `${ids}-image-with` : undefined}
+                  value={imagePrompt}
+                  onChange={(e) => setImagePrompt(e.target.value)}
+                  onBlur={() => setImagePrompt((current) => (current?.trim() ? current : null))}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing) return;
                     if (e.key === "Escape") {
                       // closes the field, not the panel
                       e.stopPropagation();
-                      setTopic(null);
+                      setImagePrompt(null);
                       field.current?.focus();
-                    } else if (e.key === "Enter") {
+                    } else if (e.key === "Enter" && imagePrompt.trim()) {
                       e.preventDefault();
-                      const about = topic.trim();
-                      setTopic(null);
-                      void brainstorm(about);
+                      const prompt = imagePrompt.trim();
+                      setImagePrompt(null);
+                      makeImage(prompt);
                     }
                   }}
                   maxLength={MAX_PROMPT}
-                  aria-label="What to brainstorm about, then Enter; Enter alone brainstorms about the board"
-                  placeholder="About what? Enter"
+                  aria-label="What image to make, then Enter"
+                  placeholder="An image of what? Enter"
                   style={fieldStyle}
                 />
-              )}
-              {imagePrompt === null ? (
+                {imageWith && (
+                  <span id={`${ids}-image-with`} style={{ fontSize: 12, color: palette.panelMuted }}>
+                    {imageWith}
+                  </span>
+                )}
+              </>
+            )}
+            {picture &&
+              (labelWhat === null ? (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={!ready}
                   onClick={() => {
                     setLanguage(null);
                     setTopic(null);
-                    setLabelWhat(null);
-                    setImagePrompt("");
+                    setImagePrompt(null);
+                    setLabelWhat("");
                   }}
-                  title={imageWith ? `An image made from words. ${imageWith}` : "An image made from words, with your key's Images model"}
-                  style={pillStyle(palette, !busy)}
+                  title="Labels for this image's parts, with arrows"
+                  style={pillStyle(palette, ready)}
                 >
-                  Image…
+                  Annotate…
                 </button>
               ) : (
-                <>
-                  <input
-                    autoFocus
-                    aria-describedby={imageWith ? `${tabIds}-image-with` : undefined}
-                    value={imagePrompt}
-                    onChange={(e) => setImagePrompt(e.target.value)}
-                    onBlur={() => setImagePrompt((current) => (current?.trim() ? current : null))}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return;
-                      if (e.key === "Escape") {
-                        // closes the field, not the panel
-                        e.stopPropagation();
-                        setImagePrompt(null);
-                        field.current?.focus();
-                      } else if (e.key === "Enter" && imagePrompt.trim()) {
-                        e.preventDefault();
-                        const prompt = imagePrompt.trim();
-                        setImagePrompt(null);
-                        void makeImage(prompt);
-                      }
-                    }}
-                    maxLength={MAX_PROMPT}
-                    aria-label="What image to make, then Enter"
-                    placeholder="An image of what? Enter"
-                    style={fieldStyle}
-                  />
-                  {imageWith && (
-                    <span id={`${tabIds}-image-with`} style={{ fontSize: 12, color: palette.panelMuted }}>
-                      {imageWith}
-                    </span>
-                  )}
-                </>
-              )}
-              {picture &&
-                (labelWhat === null ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      setLanguage(null);
-                      setTopic(null);
-                      setImagePrompt(null);
-                      setLabelWhat("");
-                    }}
-                    title="Labels for this image's parts, with arrows"
-                    style={pillStyle(palette, !busy)}
-                  >
-                    Annotate…
-                  </button>
-                ) : (
-                  <input
-                    autoFocus
-                    value={labelWhat}
-                    onChange={(e) => setLabelWhat(e.target.value)}
-                    onBlur={() => setLabelWhat((current) => (current?.trim() ? current : null))}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return;
-                      if (e.key === "Escape") {
-                        // closes the field, not the panel
-                        e.stopPropagation();
-                        setLabelWhat(null);
-                        field.current?.focus();
-                      } else if (e.key === "Enter") {
-                        e.preventDefault();
-                        const what = labelWhat.trim();
-                        setLabelWhat(null);
-                        void annotate(what);
-                      }
-                    }}
-                    maxLength={MAX_PROMPT}
-                    aria-label="What to label, then Enter; Enter alone labels the main parts"
-                    placeholder="Label what? Enter"
-                    style={fieldStyle}
-                  />
-                ))}
-              {handwritten && (
+                <input
+                  autoFocus
+                  value={labelWhat}
+                  onChange={(e) => setLabelWhat(e.target.value)}
+                  onBlur={() => setLabelWhat((current) => (current?.trim() ? current : null))}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Escape") {
+                      // closes the field, not the panel
+                      e.stopPropagation();
+                      setLabelWhat(null);
+                      field.current?.focus();
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const what = labelWhat.trim();
+                      setLabelWhat(null);
+                      annotate(what);
+                    }
+                  }}
+                  maxLength={MAX_PROMPT}
+                  aria-label="What to label, then Enter; Enter alone labels the main parts"
+                  placeholder="Label what? Enter"
+                  style={fieldStyle}
+                />
+              ))}
+            {handwritten && (
+              <button
+                type="button"
+                disabled={!ready}
+                onClick={handwriting}
+                title="Type out the selected handwriting. A picture of it goes to your key's provider"
+                style={pillStyle(palette, ready)}
+              >
+                Handwriting to text
+              </button>
+            )}
+            <datalist id={`${ids}-languages`}>
+              {LANGUAGES.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          </div>
+
+          <PromptBox
+            field={field}
+            value={text}
+            onChange={setText}
+            onSend={send}
+            canSend={canSend}
+            busy={busy}
+            label="Your message to ChalkLine AI: a question about the board, or something to draw"
+            sendLabel="Send"
+            placeholder={tidyable ? "Ask, draw, or say how to tidy them. Enter alone tidies them" : "Ask about this board, or describe something to draw"}
+            palette={palette}
+          />
+
+          <p
+            role="status"
+            aria-live="polite"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              minHeight: 18,
+              margin: 0,
+              paddingLeft: 2,
+              fontSize: 12,
+              color: note?.error && !busy ? palette.colors.red : palette.panelMuted,
+            }}
+          >
+            {busy ? (
+              <>
+                {doing}
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => void handwriting()}
-                  title="Type out the selected handwriting. A picture of it goes to your key's provider"
-                  style={pillStyle(palette, !busy)}
+                  style={link}
+                  onClick={() => {
+                    abort.current?.abort();
+                    field.current?.focus();
+                  }}
                 >
-                  Handwriting to text
+                  Stop
                 </button>
-              )}
-              <datalist id={`${tabIds}-languages`}>
-                {LANGUAGES.map((name) => (
-                  <option key={name} value={name} />
-                ))}
-              </datalist>
-            </div>
+              </>
+            ) : (
+              (note?.text ?? (text.length > MAX_PROMPT - 100 ? `${text.length} / ${MAX_PROMPT}` : null))
+            )}
+            {lines !== null && lines.length > 0 && !busy && (
+              <button type="button" style={{ ...link, marginLeft: "auto", color: palette.panelMuted }} onClick={() => setConfirming(true)}>
+                Clear chat
+              </button>
+            )}
+          </p>
+        </>
+      )}
 
-            <p
-              role="status"
-              aria-live="polite"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                minHeight: 18,
-                margin: 0,
-                paddingLeft: 2,
-                fontSize: 12,
-                color: status.kind === "error" ? palette.colors.red : palette.panelMuted,
-              }}
-            >
-              {status.kind === "busy" && (
-                <>
-                  Asking ChalkLine AI…
-                  <button
-                    type="button"
-                    style={link}
-                    onClick={() => {
-                      abort.current?.abort();
-                      field.current?.focus();
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </>
-              )}
-              {status.kind === "error" && status.message}
-              {status.kind === "done" && (
-                <>
-                  {status.message}
-                  {status.undoId && aiUndoable > 0 && game.canUndoGeneration(status.undoId) && (
-                    <>
-                      {" · "}
-                      <button
-                        type="button"
-                        style={link}
-                        onClick={() => {
-                          const undone = game.undoGeneration(status.undoId!);
-                          // held off while earlier changes are saved: a toast says so, and this Undo stays
-                          if (!undone && game.canUndoGeneration(status.undoId!)) return;
-                          setStatus({ kind: "done", message: undone ? "Undone" : "Nothing left to undo", undoId: null });
-                          field.current?.focus();
-                        }}
-                      >
-                        Undo
-                      </button>
-                    </>
-                  )}
-                </>
-              )}
-              {status.kind === "idle" && text.length > MAX_PROMPT - 100 && `${text.length} / ${MAX_PROMPT}`}
-            </p>
-          </>
+      {confirming &&
+        createPortal(
+          // out of the panel, whose blur would trap the dialog's fixed scrim; its keys stay here, so
+          // Backspace can't reach the board, and Escape (stopped before ConfirmDialog hears it) cancels
+          <div
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Escape") closeConfirm();
+            }}
+          >
+            <ConfirmDialog
+              title="Clear your chat?"
+              message="Your messages and answers on this board are deleted; what was drawn stays on the board. Nobody else's chat changes. This can't be undone."
+              confirmLabel="Clear chat"
+              onConfirm={() => void clear()}
+              onCancel={closeConfirm}
+            />
+          </div>,
+          document.body,
         )}
-      </div>
     </section>
   );
 }

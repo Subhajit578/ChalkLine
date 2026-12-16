@@ -295,6 +295,15 @@ async function main() {
     );
     r = await tidy(A);
     check("ai: tidy answers with operations for the browser to apply", r.status === 200 && r.data?.ops?.[0]?.name === "align" && !("shapes" in r.data), show(r));
+    const pick = (text, canTidy = false) => api("POST", "/ai/pick", { token: A, body: { text, canTidy } });
+    r = await pick("What does this board show?");
+    check("ai: a question typed into the chat is picked as ask", r.status === 200 && r.data?.pick === "ask", show(r));
+    r = await pick("Can you draw a login flow?");
+    check("ai: a message asking for a drawing is picked as draw, even as a question", r.status === 200 && r.data?.pick === "draw", show(r));
+    r = await pick("line them up", true);
+    check("ai: tidy words with shapes selected are picked as tidy", r.status === 200 && r.data?.pick === "tidy", show(r));
+    r = await pick("   ");
+    check("ai: an empty chat message is refused before any model", r.status === 400, show(r));
     r = await api("GET", "/rooms", { token: gen.ticket });
     check("ai: a ticket does not work as a session token", r.status === 401, show(r));
 

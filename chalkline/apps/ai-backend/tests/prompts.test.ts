@@ -8,6 +8,7 @@ import {
   DESCRIBE_SYSTEM,
   DRAW_SYSTEM,
   HANDWRITING_SYSTEM,
+  PICK_SYSTEM,
   HISTORY_CHARS,
   SPELLING_SYSTEM,
   SUMMARY_SYSTEM,
@@ -42,6 +43,7 @@ const pairs: [string, string, Tool[]][] = [
   ["summary", SUMMARY_SYSTEM, []],
   ["critique", CRITIQUE_SYSTEM, []],
   ["describe", DESCRIBE_SYSTEM, []],
+  ["pick", PICK_SYSTEM, []],
 ];
 
 for (const [name, system, tools] of pairs) {

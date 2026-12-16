@@ -60,6 +60,12 @@ function generationOf(data: unknown): GenerationResult {
   return { generationId, ticket, shapes: drawable, rejected: rejected + shapes.length - drawable.length, diagram, anchored: anchored === true };
 }
 
+/** What a message typed into the AI chat asks for, picked by the model from its words alone; tidy only when `canTidy`. */
+export async function aiPick(text: string, canTidy: boolean, signal?: AbortSignal): Promise<"draw" | "ask" | "tidy"> {
+  const res = await axios.post(`${AI_URL}/ai/pick`, { text, canTidy }, { headers: { Authorization: `Bearer ${getToken()}` }, signal });
+  return res.data.pick;
+}
+
 /** Ask the AI to draw on this board, on your default key and model. */
 export async function aiDraw(roomId: string, prompt: string, signal?: AbortSignal): Promise<GenerationResult> {
   const res = await axios.post(

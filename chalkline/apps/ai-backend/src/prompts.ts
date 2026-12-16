@@ -134,6 +134,19 @@ export const TITLE_SYSTEM = [
   BOARD_RULE,
 ].join("\n");
 
+export const PICK_SYSTEM = [
+  "You read one message typed into the AI chat beside a shared whiteboard, and say what it asks for. You see only the message, never the board.",
+  'draw: something drawn on the board, such as a diagram, flowchart, org chart, mind map, sequence diagram, wireframe, sticky notes, a brainstorm or a few shapes. Asked as a question, such as "can you draw a login flow?", it is still draw.',
+  "ask: an answer in words, such as a question about the board, an explanation, a summary, a review or advice.",
+  "tidy: the selected shapes lined up, spaced out, aligned or made the same size. Only when shapes are selected.",
+  "When it could be draw or ask, answer ask. Answer with that one word only.",
+].join("\n");
+
+/** Whether tidy is possible, then the message, as the model reads them. */
+export function pickPrompt(message: string, canTidy: boolean): string {
+  return `${canTidy ? "Two or more shapes are selected." : "No shapes are selected, so it can't be tidy."}\nMessage: ${JSON.stringify(message)}`;
+}
+
 /** How much of each earlier message the model sees again. */
 export const HISTORY_CHARS = 2000;
 

@@ -169,6 +169,12 @@ export const AiDrawSchema = z.object({
     prompt: AiPrompt.min(1, "Type what to draw"),
 })
 
+/** A message typed into the AI chat, for the model to say what it asks for; `canTidy`: two or more shapes are selected. */
+export const AiPickSchema = z.object({
+    text: AiPrompt.min(1, "Type a message"),
+    canTidy: z.boolean(),
+})
+
 /** Asking the AI to tidy a selection: only each shape's type and box are sent, never its text. */
 export const AiTidySchema = z.object({
     roomId: AiRoomId,

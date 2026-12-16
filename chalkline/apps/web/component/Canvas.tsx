@@ -683,7 +683,6 @@ export function Canvas({
         <AiPanel
           game={game}
           roomId={roomId}
-          palette={palette}
           selectionCount={selectionCount}
           selectionKey={selectionKey}
           aiUndoable={aiUndoable}

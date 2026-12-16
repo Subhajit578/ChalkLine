@@ -2,7 +2,7 @@ import { Router, type RequestHandler, type Response } from "express";
 import type { z } from "zod";
 import { prismaClient } from "@repo/db-package/client";
 import { mintGeneration } from "@repo/backend-common/generation";
-import { AiAnnotateSchema, AiBrainstormSchema, AiDrawSchema, AiHandwritingSchema, AiTidySchema, AiTitleSchema, AiWordsSchema, type BoardDigest } from "@repo/common/types";
+import { AiAnnotateSchema, AiBrainstormSchema, AiDrawSchema, AiHandwritingSchema, AiPickSchema, AiTidySchema, AiTitleSchema, AiWordsSchema, type BoardDigest } from "@repo/common/types";
 import { isLoggedIn } from "@repo/backend-common/auth";
 import { canSee, markKeyUsed, resolveModel } from "./keys";
 import { createLLM, validateToolCalls } from "./llm";
@@ -12,7 +12,8 @@ import { ANNOTATE_TOOLS, annotatePrompt, MAX_PARTS, MAX_UNNAMED_PARTS, toParts }
 import { HANDWRITING_TOOLS, handwritingPrompt, readNotes, toTexts } from "./handwriting";
 import { readDimensions, sniffImageType } from "@repo/backend-common/imageSize";
 import { TIDY_TOOLS } from "./tidyTools";
-import { ANNOTATE_SYSTEM, BRAINSTORM_SYSTEM, DRAW_SYSTEM, HANDWRITING_SYSTEM, SPELLING_SYSTEM, TIDY_SYSTEM, TITLE_SYSTEM, TRANSLATE_SYSTEM, brainstormPrompt, tidyPrompt } from "./prompts";
+import { ANNOTATE_SYSTEM, BRAINSTORM_SYSTEM, DRAW_SYSTEM, HANDWRITING_SYSTEM, PICK_SYSTEM, SPELLING_SYSTEM, TIDY_SYSTEM, TITLE_SYSTEM, TRANSLATE_SYSTEM, brainstormPrompt, pickPrompt, tidyPrompt } from "./prompts";
+import { pickOf } from "./pick";
 import { filterChanges, runBatches, WORD_TOOLS, WORDS_DEADLINE_MS, wordsPrompt } from "./wordTools";
 import { cleanTitle, nextFree, TITLE_TOOLS, TITLE_TRIES } from "./titleTool";
 import { boardText, withoutRefs } from "./boardText";
@@ -114,6 +115,17 @@ async function seeingModel(userId: string) {
 
 export function aiRoutes(limits: RequestHandler[]): Router {
   const router = Router();
+
+  // what a message typed into the chat asks for, read from its words alone: this model never sees the board
+  router.post("/ai/pick", isLoggedIn, ...limits, async (req, res) => {
+    const parsed = AiPickSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
+    const { text, canTidy } = parsed.data;
+    await run(res, "read that message", async (signal) => {
+      const answer = await ask(req.userId!, { system: PICK_SYSTEM, prompt: pickPrompt(text, canTidy), maxTokens: 20, keepCutOff: true, signal });
+      return res.send({ pick: pickOf(answer.text, canTidy), usage: answer.usage });
+    });
+  });
 
   router.post("/ai/draw", isLoggedIn, ...limits, async (req, res) => {
     const parsed = AiDrawSchema.safeParse(req.body);

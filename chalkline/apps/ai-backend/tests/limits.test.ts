@@ -32,6 +32,7 @@ test("every route that calls a model goes through all four limits, in order, no 
     "POST /ai/draw",
     "POST /ai/handwriting",
     "POST /ai/image",
+    "POST /ai/pick",
     "POST /ai/tidy",
     "POST /ai/title",
     "POST /ai/words",

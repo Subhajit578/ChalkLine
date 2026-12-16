@@ -1,5 +1,5 @@
 import type { Generation, GenerateRequest, ImageInput, ToolCall } from "../types";
-import { ASK_SYSTEM, BRAINSTORM_SYSTEM, CRITIQUE_SYSTEM, DESCRIBE_SYSTEM, SUMMARY_SYSTEM } from "../prompts";
+import { ASK_SYSTEM, BRAINSTORM_SYSTEM, CRITIQUE_SYSTEM, DESCRIBE_SYSTEM, PICK_SYSTEM, SUMMARY_SYSTEM } from "../prompts";
 import { createHash } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import { readDimensions } from "@repo/backend-common/imageSize";
@@ -333,6 +333,12 @@ const ANSWERS = new Map<string, (prompt: string) => string>([
     return images.length ? `${boxes} Images: ${images.join(", ")}` : boxes;
   }],
   [SUMMARY_SYSTEM, (prompt) => `This board shows ${boxesOn(prompt).join(", ") || "no boxes"}.`],
+  // a question (a ? at the end, or a question word first) is ask unless it says draw; a tidy word with shapes selected is tidy; anything else is draw
+  [PICK_SYSTEM, (prompt) => {
+    const message = JSON.parse(prompt.slice(prompt.indexOf("Message: ") + "Message: ".length)) as string;
+    if (prompt.startsWith("Two or more") && /\b(tidy|align|line (them|these) up|space)\b/i.test(message)) return "tidy";
+    return /(\?\s*$|^(what|why|how|who|which|is|are|does|explain|summari[sz]e|critique|tell)\b)/i.test(message) && !/\bdraw\b/i.test(message) ? "ask" : "draw";
+  }],
   [CRITIQUE_SYSTEM, (prompt) => {
     const found = prompt.split("Found by checking the board:\n")[1]?.split("\n\n")[0];
     return found ? `Checking the board found:\n${found}` : "Nothing stands out on this board.";
