@@ -76,6 +76,18 @@ nextjs-portal {
   .ai-busy-pill { animation: none; }
 }
 
+/* the AI panel's background: the scribble's trail drifts toward the plane, and holds still once there's a chat */
+@keyframes ai-trail-flow {
+  to { stroke-dashoffset: -30; }
+}
+.ai-trail {
+  animation: ai-trail-flow 1.6s linear infinite;
+}
+.ai-art-still .ai-trail { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .ai-trail { animation: none; }
+}
+
 .confirm-scrim {
   position: fixed;
   inset: 0;
@@ -155,4 +167,9 @@ nextjs-portal {
 @keyframes confirm-pop { from { opacity: 0; transform: translateY(6px) scale(0.97); } }
 @media (prefers-reduced-motion: reduce) {
   .confirm-scrim, .confirm-dialog { animation: none; }
+}
+
+/* the AI message box: the focus ring is on the rounded box, not the bare text inside it */
+.prompt-pill:focus-within {
+  border-color: var(--prompt-ring) !important;
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { simplifyStroke, nearestEdge, straightPoints, polygonOf } from "../../draw/routing.ts";
 import { isDrawable } from "../../draw/shapeGuard.ts";
 import { rankPeople } from "../../draw/people.ts";
-import { ANNOTATE_TAKEN, clearOfToolbar, clearSpot, dockSpot, freeArea, takenNear } from "../../draw/placement.ts";
+import { ANNOTATE_TAKEN, clearOfToolbar, clearSpot, dockSpot, freeArea, sidePanelSpot, takenNear } from "../../draw/placement.ts";
 import { popLive } from "../../draw/generations.ts";
 import type { Shape } from "../../draw/Game";
 import { isIdentity, MIN_GAP, tidy, type Box, type Resize, type TidyOp } from "../../draw/tidy.ts";
@@ -270,6 +270,16 @@ test("dockSpot keeps a docked bar on screen, and slides it along its edge past t
   assert.deepEqual(dockSpot("bottom", 900, panel, view, 10, []), { offset: 470, inset: 10 }, "kept on screen");
   const leftBar = box(10, 10, 46, 700);
   assert.deepEqual(dockSpot("bottom", 10, panel, view, 10, [leftBar]), { offset: 64, inset: 10 }, "just past a toolbar down the side");
+});
+
+test("sidePanelSpot runs the panel down its side, clear of the toolbar and the top-right corner", () => {
+  const view = { width: 1000, height: 800 };
+  const toolbar = box(10, 10, 600, 46);
+  const corner = box(840, 10, 150, 36);
+  assert.deepEqual(sidePanelSpot("right", 380, view, 10, [toolbar, corner]), { inset: 10, top: 54, bottom: 10 }, "under the corner, the toolbar ends before it");
+  assert.deepEqual(sidePanelSpot("left", 380, view, 10, [toolbar, corner]), { inset: 10, top: 64, bottom: 10 }, "under the toolbar");
+  assert.deepEqual(sidePanelSpot("left", 380, view, 10, [box(10, 10, 46, 700)]), { inset: 64, top: 10, bottom: 10 }, "beside a toolbar down the same side");
+  assert.deepEqual(sidePanelSpot("left", 380, view, 10, [box(300, 744, 400, 46)]), { inset: 10, top: 10, bottom: 64 }, "above a toolbar along the bottom");
 });
 
 test("dockSpot sits a bar just inside the toolbar when its edge has no room, or stays put when nothing would be clear", () => {
