@@ -13,14 +13,17 @@ import type { GenerateRequest, Generation } from "./types";
 
 /** Free uses a person gets a day (UTC). */
 export const FREE_PER_DAY = 10;
+/** Free requests a day that take no use (picking draw/ask/tidy, naming a board): enough for every use and more, but not endless. */
+export const FREE_CHECKS_PER_DAY = 3 * FREE_PER_DAY;
+/** Most free steps one request may call: a request every model turns down would otherwise spend one of each. */
+export const FREE_TRIES = 4;
+/** How long one free step may take before its first words: a free model that hangs is skipped, not waited on for minutes. */
+export const FREE_STEP_MS = 60_000;
 /** The key id a free target carries, so callers can tell it from a stored key. */
 export const FREE_KEY_ID = "free";
 
-/**
- * `sees`: can be shown pictures. `small`: answers short requests with little thinking, or its thinking eats the answer.
- * `short`: asked first for short requests, since it answers them in a word without thinking (6 of 6 picks right in F0).
- */
-type Step = { env: string; provider: Provider; baseUrl?: string; model: string; sees?: boolean; small?: Record<string, unknown>; short?: true };
+/** `sees`: can be shown pictures. `small`: answers short requests with little thinking, or its thinking eats the answer. */
+type Step = { env: string; provider: Provider; baseUrl?: string; model: string; sees?: boolean; small?: Record<string, unknown> };
 
 const GROQ = "https://api.groq.com/openai/v1";
 const OPENROUTER = "https://openrouter.ai/api/v1";
@@ -28,16 +31,19 @@ const LOW_EFFORT = { reasoning_effort: "low", include_reasoning: false };
 
 // Groq first (fast, 100 a day per model), then OpenRouter's free models (50 a day in all), then Gemini (about 20 a day per
 // model, kept last for words since pictures have nowhere else to go), then DeepSeek, the one that costs money.
-// Pictures go to Gemini only: annotating reads boxes in Gemini's own way when the target says "gemini".
+// Qwen leads: it picks draw/ask/tidy right without thinking, and draws several shapes in one reply where gpt-oss draws
+// one a round (so "three boxes" came out as one box). Pictures go to Gemini only: annotating reads boxes in Gemini's
+// own way when the target says "gemini".
 const STEPS: Step[] = [
+  { env: "FREE_GROQ_KEY", provider: "openai-compatible", baseUrl: GROQ, model: "qwen/qwen3.8-27b" },
   { env: "FREE_GROQ_KEY", provider: "openai-compatible", baseUrl: GROQ, model: "openai/gpt-oss-120b", small: LOW_EFFORT },
   { env: "FREE_GROQ_KEY", provider: "openai-compatible", baseUrl: GROQ, model: "openai/gpt-oss-20b", small: LOW_EFFORT },
-  { env: "FREE_GROQ_KEY", provider: "openai-compatible", baseUrl: GROQ, model: "qwen/qwen3.8-27b", short: true },
   { env: "FREE_OPENROUTER_KEY", provider: "openai-compatible", baseUrl: OPENROUTER, model: "z-ai/glm-5.3:free" },
   { env: "FREE_OPENROUTER_KEY", provider: "openai-compatible", baseUrl: OPENROUTER, model: "nvidia/nemotron-3-ultra-550b-a55b:free" },
-  { env: "FREE_GEMINI_KEY", provider: "gemini", model: "gemini-3.6-flash", sees: true },
+  // 3 flash preview first: in testing 3.6 flash hung past a minute twice where it answered in seconds
   { env: "FREE_GEMINI_KEY", provider: "gemini", model: "gemini-3-flash-preview", sees: true },
   { env: "FREE_GEMINI_KEY", provider: "gemini", model: "gemini-3.5-flash-lite", sees: true },
+  { env: "FREE_GEMINI_KEY", provider: "gemini", model: "gemini-3.6-flash", sees: true },
   {
     env: "FREE_DEEPSEEK_KEY",
     provider: "openai-compatible",
@@ -56,11 +62,11 @@ export const resting = new Map<number, number>();
 
 /**
  * A step that said no rests: until midnight UTC when its day or credit is used up, a minute when busy,
- * five when down. A request it turned down (a misspelt tool, say) is that answer's fault, so no rest.
+ * five when down. A request it turned down (a misspelt tool, say) or found too large is that request's fault, so no rest.
  */
 export function rest(index: number, err: unknown, now = Date.now()) {
   const status = err instanceof ProviderError ? err.status : 502;
-  if (status === 400 || status === 422) return;
+  if (status === 400 || status === 413 || status === 422) return;
   const midnight = new Date(now).setUTCHours(24, 0, 0, 0);
   const forToday = err instanceof ProviderError && /for today|credit has run out|doesn't include this model/.test(err.message);
   resting.set(index, forToday ? midnight : now + (status === 429 ? 60_000 : 5 * 60_000));
@@ -84,9 +90,9 @@ export const freeAiOn = () => STEPS.some((step) => process.env[step.env]);
  * only before its first words, since those are already on screen.
  */
 export function freeLLM(): LLM {
-  async function tryEach(req: GenerateRequest, call: (llm: LLM) => Promise<Generation>, started = () => false) {
+  async function tryEach(req: GenerateRequest, call: (llm: LLM, req: GenerateRequest, answering: () => void) => Promise<Generation>, started = () => false) {
     const small = req.maxTokens <= SMALL_TOKENS;
-    const steps = stepsFor(Boolean(req.images?.length)).sort((a, b) => (small ? Number(Boolean(b.step.short)) - Number(Boolean(a.step.short)) : 0));
+    const steps = stepsFor(Boolean(req.images?.length));
     if (!steps.length) {
       throw new ProviderError(
         req.images?.length
@@ -96,15 +102,23 @@ export function freeLLM(): LLM {
       );
     }
     let last: unknown;
-    for (const { index, step, apiKey } of steps) {
+    for (const { index, step, apiKey } of steps.slice(0, FREE_TRIES)) {
       const extra = step.small && small ? { ...step.small, max_tokens: req.maxTokens + SMALL_THINKING } : undefined;
+      const slow = new AbortController();
+      const timer = setTimeout(() => slow.abort(), FREE_STEP_MS);
+      const signal = req.signal ? AbortSignal.any([req.signal, slow.signal]) : slow.signal;
       try {
-        return await call(createLLM({ provider: step.provider, baseUrl: step.baseUrl, model: step.model, apiKey, extra }));
+        return await call(createLLM({ provider: step.provider, baseUrl: step.baseUrl, model: step.model, apiKey, extra }), { ...req, signal }, () => clearTimeout(timer));
       } catch (err) {
-        if ((err instanceof ProviderError && err.status === 499) || req.signal?.aborted || started()) throw err;
+        if (req.signal?.aborted || started()) throw err;
+        // our own clock stopped it, not the person: this step is too slow today
+        if (slow.signal.aborted) err = new ProviderError(`${step.model} took too long to answer`, 504);
+        else if (err instanceof ProviderError && err.status === 499) throw err;
         console.warn(`[ai] free step ${step.model} said no:`, err instanceof Error ? err.message : "unknown error");
         rest(index, err);
         last = err;
+      } finally {
+        clearTimeout(timer);
       }
     }
     throw last instanceof ProviderError && last.status === 429
@@ -112,10 +126,19 @@ export function freeLLM(): LLM {
       : new ProviderError("ChalkLine's free AI couldn't answer that - try again, or add your own key in AI keys", 502);
   }
   return {
-    generate: (req) => tryEach(req, (llm) => llm.generate(req)),
+    generate: (req) => tryEach(req, (llm, stepReq) => llm.generate(stepReq)),
     stream(req, onText) {
       let said = false;
-      return tryEach(req, (llm) => llm.stream(req, (text) => ((said = true), onText(text))), () => said);
+      return tryEach(
+        req,
+        (llm, stepReq, answering) =>
+          llm.stream(stepReq, (text) => {
+            said = true;
+            answering();
+            onText(text);
+          }),
+        () => said,
+      );
     },
     image: async () => {
       throw new ProviderError("Making images needs your own key - add an OpenAI or Gemini key in AI keys", 400);
@@ -140,6 +163,19 @@ export async function takeFreeUse(userId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+/**
+ * Takes one of today's free checks, which need a use left but don't spend one. False when none are left,
+ * or no use is: then `spent` says which.
+ */
+export async function takeFreeCheck(userId: string): Promise<{ ok: true } | { ok: false; spent: boolean }> {
+  const rows = await prismaClient.$queryRaw<{ checks: number }[]>`
+    INSERT INTO "FreeAiUse" ("userId", "day", "count", "checks") VALUES (${userId}, ${today()}::date, 0, 1)
+    ON CONFLICT ("userId", "day") DO UPDATE SET "checks" = "FreeAiUse"."checks" + 1
+      WHERE "FreeAiUse"."checks" < ${FREE_CHECKS_PER_DAY} AND "FreeAiUse"."count" < ${FREE_PER_DAY}
+    RETURNING "checks"`;
+  return rows.length > 0 ? { ok: true } : { ok: false, spent: (await freeUsesLeft(userId)) === 0 };
+}
+
 /** Gives back a use whose request failed. */
 export async function giveBackFreeUse(userId: string) {
   await prismaClient.freeAiUse.updateMany({ where: { userId, day: today(), count: { gt: 0 } }, data: { count: { decrement: 1 } } });
@@ -152,6 +188,7 @@ export async function freeUsesLeft(userId: string) {
 
 const SPENT = `That's your ${FREE_PER_DAY} free AI requests for today - they come back at midnight UTC, or add your own key in AI keys for more`;
 const SIGN_UP = "Sign up to use ChalkLine's free AI, or add your own key in AI keys";
+const TOO_MANY_CHECKS = "That's a lot of free AI for one day - try again tomorrow, or add your own key in AI keys";
 
 /** Who free AI is for: no key of their own, signed up, and free AI switched on. */
 async function freeStatus(userId: string) {
@@ -161,8 +198,10 @@ async function freeStatus(userId: string) {
 
 /**
  * In front of a route that runs a model. Someone with their own key passes as before.
- * On free AI, `take` uses one of today's free uses (given back if the request fails);
- * without it the route only needs one left, as picking draw/ask/tidy and naming a board do.
+ * On free AI, `take` uses one of today's free uses; without it the route takes one of today's
+ * checks instead, as picking draw/ask/tidy and naming a board do.
+ * A use comes back when the request failed before a model answered. Not after a 422: that carries
+ * the model's own words, and giving the use back would make them free without end.
  */
 export function freeAllowance(take = true): RequestHandler {
   return async (req, res, next) => {
@@ -172,10 +211,13 @@ export function freeAllowance(take = true): RequestHandler {
       // no free AI: the route says to add a key, as it always did
       if (ownKey || !on) return next();
       if (guest) return res.status(403).send({ message: SIGN_UP });
-      if (!take) return (await freeUsesLeft(userId)) > 0 ? next() : res.status(429).send({ message: SPENT });
+      if (!take) {
+        const check = await takeFreeCheck(userId);
+        return check.ok ? next() : res.status(429).send({ message: check.spent ? SPENT : TOO_MANY_CHECKS });
+      }
       if (!(await takeFreeUse(userId))) return res.status(429).send({ message: SPENT });
       res.on("finish", () => {
-        if (res.statusCode >= 400) giveBackFreeUse(userId).catch(() => console.warn("[ai] could not give back a free use"));
+        if (res.statusCode >= 400 && res.statusCode !== 422) giveBackFreeUse(userId).catch(() => console.warn("[ai] could not give back a free use"));
       });
       return next();
     } catch (err) {
@@ -185,9 +227,9 @@ export function freeAllowance(take = true): RequestHandler {
 }
 
 /** What the app shows: whether free AI is there for this person, and how much of today is left. */
-export function freeRoutes(): Router {
+export function freeRoutes(limiter: RequestHandler): Router {
   const router = Router();
-  router.get("/ai/free", isLoggedIn, async (req, res, next) => {
+  router.get("/ai/free", isLoggedIn, limiter, async (req, res, next) => {
     try {
       const userId = req.userId!;
       const { ownKey, guest, on } = await freeStatus(userId);

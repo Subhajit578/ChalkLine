@@ -85,6 +85,8 @@ function refusal(name: string, status: number, code?: unknown, rejected?: string
   if (code === "free_tier_day") {
     return new ProviderError(`${name}'s free limit for this model is used up for today - choose another model in AI keys, or try again tomorrow`, 429);
   }
+  // one request bigger than the key may send at once (Groq's free tokens a minute): too large for this key, not this key down
+  if (status === 413) return new ProviderError(`${name} says that request is too large for this key - ask about less, or use another key`, 413);
   if (status === 429) return new ProviderError(`${name} is rate limiting this key - try again shortly`, 429);
   if (status === 400 || status === 404) return new ProviderError(rejected ?? `${name} rejected the request - check the model chosen in AI keys`, 400);
   return new ProviderError(`${name} is having trouble (${status}) - try again`, 502);
@@ -99,8 +101,8 @@ function freeTierLimit(body: any): string | undefined {
   return ids.some((id) => id.includes("PerDay")) ? "free_tier_day" : undefined;
 }
 
-/** Anything key-like in a refusal, masked or not: the value OpenAI repeats back, or what looks like an OpenAI, Anthropic or Gemini key. */
-const KEY_LIKE = /(?<=Incorrect API key provided: )[^\s"]+?(?=\.?(?:[\s"]|$))|\b(?:sk-|AIza)[\w\-*•]+/g;
+/** Anything key-like in a refusal, masked or not: the value OpenAI repeats back, or what looks like an OpenAI, Anthropic, OpenRouter, Groq or Google key. */
+export const KEY_LIKE = /(?<=Incorrect API key provided: )[^\s"]+?(?=\.?(?:[\s"]|$))|\b(?:sk-|gsk_|AIza|AQ\.)[\w\-*•.]+/g;
 
 /** One HTTP call to a provider, up to a 2xx: timeout, one retry on a server error, and errors turned into plain words. */
 async function open(provider: Provider, req: HttpRequest, opts: SendOptions) {

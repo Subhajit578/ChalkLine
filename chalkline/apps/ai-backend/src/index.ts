@@ -76,7 +76,7 @@ app.get("/health", (_req, res) => {
 });
 
 app.use(aiKeyRoutes([aiKeyLimiter, aiKeyAddressLimiter]));
-app.use(freeRoutes());
+app.use(freeRoutes(chatLimiter));
 app.use(aiRoutes(aiLimits));
 app.use(imageRoutes(aiLimits));
 app.use(chatRoutes(aiLimits, chatLimiter));

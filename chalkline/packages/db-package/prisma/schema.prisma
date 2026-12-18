@@ -269,6 +269,8 @@ model FreeAiUse {
   userId String
   day    DateTime @db.Date
   count  Int      @default(0)
+  /// requests that took no use (picking draw/ask/tidy, naming a board), capped so they can't run on without end
+  checks Int      @default(0)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

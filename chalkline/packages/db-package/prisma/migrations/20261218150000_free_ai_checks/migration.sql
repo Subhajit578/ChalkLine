@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "FreeAiUse" ADD COLUMN     "checks" INTEGER NOT NULL DEFAULT 0;
