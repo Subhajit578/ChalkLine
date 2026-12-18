@@ -6,6 +6,7 @@ import { isLoggedIn } from "@repo/backend-common/auth";
 import { decryptKey, encryptKey, type Sealed } from "./vault";
 import { EMBED_MODELS, isProvider, listModels, PROVIDER_NAMES, ProviderError, splitModels, type Provider } from "./providers";
 import capabilities from "./capabilities.json";
+import { FREE_KEY_ID, freeAiOn } from "./house";
 
 type Capability = { tools?: boolean; vision?: boolean };
 const CAPABILITIES = capabilities as Record<string, Capability>;
@@ -61,11 +62,18 @@ export async function openKey(userId: string, keyId: string) {
   return { row, apiKey: unseal(row, userId) };
 }
 
-/** Which key and model a request runs on: the one asked for, else the user's default key and its model. */
+/**
+ * ChalkLine's free AI, as a target: freeLLM picks the real model per request. It says "gemini"
+ * because pictures only go to Gemini's free models, and annotating reads boxes by provider.
+ */
+export const FREE_TARGET = { keyId: FREE_KEY_ID, provider: "gemini" as Provider, model: "free", apiKey: "", baseUrl: null as string | null };
+
+/** Which key and model a request runs on: the one asked for, else the user's default key and its model; with no key, free AI when it's on. */
 export async function resolveModel(userId: string, keyId?: string, model?: string) {
   const row = keyId
     ? await prismaClient.aiKey.findFirst({ where: { id: keyId, userId } })
     : await prismaClient.aiKey.findFirst({ where: { userId }, orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }] });
+  if (!row && !keyId && freeAiOn()) return FREE_TARGET;
   if (!row) throw new ProviderError("Add an AI key first: Dashboard → your account → AI keys", 400);
   const chosen = model ?? row.defaultModel;
   if (!chosen) throw new ProviderError(`Choose a model for “${row.label}” in AI keys`, 400);
@@ -110,6 +118,7 @@ export async function resolveEmbedKey(userId: string) {
 }
 
 export async function markKeyUsed(keyId: string) {
+  if (keyId === FREE_KEY_ID) return;
   await prismaClient.aiKey.update({ where: { id: keyId }, data: { lastUsedAt: new Date() } }).catch(() => {});
 }
 

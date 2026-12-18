@@ -5,7 +5,8 @@ import { mintGeneration } from "@repo/backend-common/generation";
 import { AiAnnotateSchema, AiBrainstormSchema, AiDrawSchema, AiHandwritingSchema, AiPickSchema, AiTidySchema, AiTitleSchema, AiWordsSchema, type BoardDigest } from "@repo/common/types";
 import { isLoggedIn } from "@repo/backend-common/auth";
 import { canSee, markKeyUsed, resolveModel } from "./keys";
-import { createLLM, validateToolCalls } from "./llm";
+import { validateToolCalls } from "./llm";
+import { freeAllowance, llmFor } from "./house";
 import { ProviderError } from "./providers";
 import { allConnected, annotateShapes, DRAW_TOOLS, NOTE_TOOLS, toShapes, type NewShape } from "./drawTools";
 import { ANNOTATE_TOOLS, annotatePrompt, MAX_PARTS, MAX_UNNAMED_PARTS, toParts } from "./annotateTool";
@@ -39,7 +40,7 @@ export async function ask(userId: string, request: GenerateRequest, target?: Awa
   // the mock answers at once; a pause lets the "asking ChalkLine AI" badge show in development
   if (target.provider === "mock") await new Promise((resolve) => setTimeout(resolve, MOCK_PAUSE_MS));
   request.signal?.throwIfAborted();
-  const answer = await createLLM(target).generate(request);
+  const answer = await llmFor(target).generate(request);
   await markKeyUsed(target.keyId);
   return answer;
 }
@@ -47,7 +48,7 @@ export async function ask(userId: string, request: GenerateRequest, target?: Awa
 /** ask(), with the answer handed to onText as it is written. No pause for the mock: it streams slowly enough. */
 export async function askStream(userId: string, request: GenerateRequest, onText: (text: string) => void) {
   const target = await resolveModel(userId);
-  const answer = await createLLM(target).stream(request, onText);
+  const answer = await llmFor(target).stream(request, onText);
   await markKeyUsed(target.keyId);
   return answer;
 }
@@ -117,7 +118,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
   const router = Router();
 
   // what a message typed into the chat asks for, read from its words alone: this model never sees the board
-  router.post("/ai/pick", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/pick", isLoggedIn, ...limits, freeAllowance(false), async (req, res) => {
     const parsed = AiPickSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { text, canTidy } = parsed.data;
@@ -127,7 +128,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
     });
   });
 
-  router.post("/ai/draw", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/draw", isLoggedIn, ...limits, freeAllowance(), async (req, res) => {
     const parsed = AiDrawSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt } = parsed.data;
@@ -141,7 +142,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
   });
 
   // the one Draw-tab request that reads the board; its model can only put up notes
-  router.post("/ai/brainstorm", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/brainstorm", isLoggedIn, ...limits, freeAllowance(), async (req, res) => {
     const parsed = AiBrainstormSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt, board } = parsed.data;
@@ -156,7 +157,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
   });
 
   // labels for an image's parts, beside it; the browser sends a copy small enough that boxes come back in its pixels
-  router.post("/ai/annotate", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/annotate", isLoggedIn, ...limits, freeAllowance(), async (req, res) => {
     const parsed = AiAnnotateSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt, image, box, taken } = parsed.data;
@@ -185,7 +186,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
   });
 
   // handwriting typed out: each note arrives as a picture of its strokes alone, and the model can only answer with words
-  router.post("/ai/handwriting", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/handwriting", isLoggedIn, ...limits, freeAllowance(), async (req, res) => {
     const parsed = AiHandwritingSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, notes } = parsed.data;
@@ -207,7 +208,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
     });
   });
 
-  router.post("/ai/tidy", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/tidy", isLoggedIn, ...limits, freeAllowance(), async (req, res) => {
     const parsed = AiTidySchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, prompt, boxes } = parsed.data;
@@ -224,7 +225,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
     });
   });
 
-  router.post("/ai/words", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/words", isLoggedIn, ...limits, freeAllowance(), async (req, res) => {
     const parsed = AiWordsSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, mode, language, items } = parsed.data;
@@ -246,7 +247,7 @@ export function aiRoutes(limits: RequestHandler[]): Router {
     });
   });
 
-  router.post("/ai/title", isLoggedIn, ...limits, async (req, res) => {
+  router.post("/ai/title", isLoggedIn, ...limits, freeAllowance(false), async (req, res) => {
     const parsed = AiTitleSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, board } = parsed.data;

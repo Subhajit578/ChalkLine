@@ -43,6 +43,7 @@ model User {
   notes        Note[]
   aiMessages   AiMessage[]
   aiKeys       AiKey[]
+  freeAiUses   FreeAiUse[]
 }
 
 model Room {
@@ -261,4 +262,15 @@ model AiKey {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+/// Uses of ChalkLine's free AI by someone with no key of their own, a row per UTC day.
+model FreeAiUse {
+  userId String
+  day    DateTime @db.Date
+  count  Int      @default(0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, day])
 }

@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import type { Game } from "@/draw/Game";
 import { aiTitle, renameRoom } from "@/draw/http";
-import { listAiKeys } from "@/lib/aiKeys";
+import { freeAi, listAiKeys } from "@/lib/aiKeys";
 import { errorMessage } from "@/lib/errors";
 import type { NoticeAction, Tone } from "./Toast";
 
@@ -54,8 +54,10 @@ export function useAutoTitle(
     };
 
     listAiKeys()
-      .then((keys) => {
-        if (keys.length) void check();
+      // no key of your own: free AI names it, if you have a use left today (naming doesn't take one)
+      .then(async (keys) => keys.length > 0 || (await freeAi().then((f) => f.on && !f.guest && f.left > 0)))
+      .then((can) => {
+        if (can) void check();
       })
       .catch(() => {});
     return () => {

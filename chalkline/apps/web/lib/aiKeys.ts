@@ -30,6 +30,16 @@ export async function listAiKeys(): Promise<AiKey[]> {
   return (await axios.get(`${AI_URL}/ai/keys`, auth())).data.keys;
 }
 
+/** ChalkLine's free AI for this person: on when the server has free keys; `left` of `limit` uses today (UTC). */
+export type FreeAi = { on: boolean; guest: boolean; ownKey: boolean; limit: number; left: number };
+
+export async function freeAi(): Promise<FreeAi> {
+  return (await axios.get(`${AI_URL}/ai/free`, auth())).data;
+}
+
+/** What the panel says it runs on, for someone using free AI. */
+export const freeLabel = (free: FreeAi) => `Free AI · ${free.left} of ${free.limit} left today`;
+
 /** The key Image… spends on, as the server picks it (`resolveImageModel`): the default if it has an Images model, else the oldest that does. `keys` in the order `listAiKeys` gives. */
 export const imageKeyOf = (keys: AiKey[]) => keys.find((k) => k.isDefault && k.imageModel) ?? keys.find((k) => k.imageModel);
 

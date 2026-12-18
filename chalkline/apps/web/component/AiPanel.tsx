@@ -27,7 +27,7 @@ import { notePicture } from "@/draw/exportBoard";
 import { firstNotes, HANDWRITING_STROKES } from "@/draw/handwriting";
 import { sidePanelSpot, type Area } from "@/draw/placement";
 import { THEMES } from "@/draw/theme";
-import { imageKeyOf, listAiKeys } from "@/lib/aiKeys";
+import { freeAi, freeLabel, imageKeyOf, listAiKeys, type FreeAi } from "@/lib/aiKeys";
 import { errorMessage, RequestFailed } from "@/lib/errors";
 import { DOCK_MARGIN, type Dock } from "./useDock";
 import { AiPanelArt, AiPanelHero, panelFonts } from "./AiPanelArt";
@@ -55,6 +55,8 @@ const REVIEWS = [
 const palette = { ...THEMES.dark, panel: "rgba(24, 26, 31, 0.96)", panelMuted: "rgba(255, 255, 255, 0.62)", accent: "#2dd4bf" };
 // the arrow on teal
 const SEND_INK = "#0b0c0f";
+const SPENT = "That's today's free AI used up - it comes back at midnight UTC.";
+const FREE_PRIVACY = "Free AI runs on Groq, OpenRouter and Google's free tiers, which may keep what you send. Use your own key for private boards.";
 const PANEL_WIDTH = 380;
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
@@ -119,6 +121,8 @@ export function AiPanel({
   // which key and model Image… will spend on, which needn't be the default one; empty until the keys have loaded
   const [imageWith, setImageWith] = useState("");
   const [noKey, setNoKey] = useState(false);
+  // ChalkLine's free AI, when there's no key of your own: what it said, and today's uses left
+  const [free, setFree] = useState<FreeAi | null>(null);
   // the language field, while Translate… has it open; the topic field, while Brainstorm… has
   const [language, setLanguage] = useState<string | null>(null);
   const [topic, setTopic] = useState<string | null>(null);
@@ -155,7 +159,7 @@ export function AiPanel({
   const busy = asking !== null;
   // a conversation quiets the art and takes the headline's place
   const settled = busy || (lines?.length ?? 0) > 0;
-  const ready = lines !== null && !busy && !noKey;
+  const ready = lines !== null && !busy && !noKey && free?.left !== 0;
   const tidyable = selectionCount >= 2;
   const canSend = ready && (tidyable || text.trim() !== "");
 
@@ -166,8 +170,16 @@ export function AiPanel({
       .then((keys) => {
         if (cancelled) return;
         const key = keys.find((k) => k.isDefault) ?? keys[0];
-        if (!key) setNoKey(true);
-        else setUsing(`${key.label} · ${key.defaultModel ?? "no model chosen"}`);
+        if (key) setUsing(`${key.label} · ${key.defaultModel ?? "no model chosen"}`);
+        else
+          void freeAi()
+            .then((f) => {
+              if (cancelled) return;
+              setFree(f);
+              if (!f.on || f.guest || f.left === 0) setNoKey(true);
+              else setUsing(freeLabel(f));
+            })
+            .catch(() => !cancelled && setNoKey(true));
         const forImages = imageKeyOf(keys);
         setImageWith(
           forImages
@@ -273,6 +285,15 @@ export function AiPanel({
       if (typed) setText((current) => current || typed);
       if (!controller.signal.aborted && !axios.isCancel(err)) setNote({ text: errorMessage(err, "Could not reach ChalkLine AI"), error: true });
     } finally {
+      // a free use was taken or given back: show what's left, and when that was the last
+      if (free)
+        void freeAi()
+          .then((f) => {
+            setFree(f);
+            setUsing(freeLabel(f));
+            if (f.left === 0) setNote({ text: SPENT, error: false });
+          })
+          .catch(() => {});
       if (lit.current) game.setAiBusy(false);
       lit.current = false;
       setAsking(null);
@@ -551,7 +572,12 @@ export function AiPanel({
         <>
           <AiPanelHero accent={palette.accent} muted={palette.panelMuted} line="Draw diagrams, screens and brainstorms, or ask about this board." />
           <p style={{ margin: 0, padding: "4px 2px 6px", color: palette.panelMuted }}>
-            ChalkLine AI uses your own API key. Add one from the{" "}
+            {free?.on && free.guest
+              ? "Sign up to use ChalkLine's free AI, or add your own API key. "
+              : free?.on && free.left === 0
+                ? `${SPENT} `
+                : "ChalkLine AI uses your own API key. "}
+            Add a key from the{" "}
             <a ref={keyLink} href="/dashboard" style={{ color: palette.accent }}>
               dashboard
             </a>
@@ -561,11 +587,14 @@ export function AiPanel({
       ) : (
         <>
           {lines !== null && !settled ? (
-            <AiPanelHero
-              accent={palette.accent}
-              muted={palette.panelMuted}
-              line={`Ask about what's on this board${selectionCount > 0 ? ", the selected shapes first" : ""}, or describe something to draw. Only you see this chat.`}
-            />
+            <>
+              <AiPanelHero
+                accent={palette.accent}
+                muted={palette.panelMuted}
+                line={`Ask about what's on this board${selectionCount > 0 ? ", the selected shapes first" : ""}, or describe something to draw. Only you see this chat.`}
+              />
+              {free && <p style={{ margin: 0, paddingLeft: 2, fontSize: 12, color: palette.panelMuted }}>{FREE_PRIVACY}</p>}
+            </>
           ) : (
             <AiChat
               lines={lines}

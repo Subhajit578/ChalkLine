@@ -4,12 +4,14 @@ import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { errorMessage } from "@/lib/errors";
 import {
   deleteAiKey,
+  freeAi,
   listAiKeys,
   listKeyModels,
   PROVIDER_CHOICES,
   saveAiKey,
   updateAiKey,
   type AiKey,
+  type FreeAi,
   type KeyModels,
 } from "@/lib/aiKeys";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -32,11 +34,15 @@ export function AiKeysDialog({ onClose }: { onClose: () => void }) {
   const [baseUrl, setBaseUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [free, setFree] = useState<FreeAi | null>(null);
 
   useEffect(() => {
     listAiKeys()
       .then(setKeys)
       .catch((err) => setError(errorMessage(err, "Could not load your AI keys")));
+    freeAi()
+      .then(setFree)
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -113,6 +119,13 @@ export function AiKeysDialog({ onClose }: { onClose: () => void }) {
     <div className="pu-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div role="dialog" aria-modal="true" aria-labelledby="ai-keys-title" className="pu-dialog pu-dialog--keys">
         <h2 id="ai-keys-title" className="pu-dialog-title">AI keys</h2>
+        {keys?.length === 0 && free?.on && !free.guest && (
+          <p className="pu-dialog-text">
+            <strong>No key needed to start:</strong> ChalkLine&apos;s free AI gives you {free.limit} requests a day (
+            {free.left} left today). It runs on free tiers that may keep what you send. A key of your own has no daily
+            limit and also makes images and searches by meaning.
+          </p>
+        )}
         <p className="pu-dialog-text">
           ChalkLine AI runs on your own provider key, so you only pay your provider. Keys are stored encrypted and
           never shown again after you save them.

@@ -49,7 +49,7 @@ export function openaiAdapter(compatible: boolean): Adapter {
       },
     }),
 
-    generate: ({ apiKey, model, baseUrl }, req, jsonSchema) => ({
+    generate: ({ apiKey, model, baseUrl, extra }, req, jsonSchema) => ({
       url: `${base(baseUrl)}/chat/completions`,
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}` },
@@ -75,6 +75,7 @@ export function openaiAdapter(compatible: boolean): Adapter {
             function: { name: t.name, description: t.description, parameters: jsonSchema(t) },
           })),
         }),
+        ...extra,
       },
     }),
 

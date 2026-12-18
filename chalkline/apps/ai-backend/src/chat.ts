@@ -3,6 +3,7 @@ import { prismaClient } from "@repo/db-package/client";
 import { AiAskSchema } from "@repo/common/types";
 import { isLoggedIn } from "@repo/backend-common/auth";
 import { askStream, firstIssue, isOnBoard, run } from "./routes";
+import { freeAllowance } from "./house";
 import { ProviderError } from "./providers";
 import { boardText } from "./boardText";
 import { boardDescriptions } from "./describe";
@@ -53,7 +54,7 @@ export function chatRoutes(aiLimits: RequestHandler[], chatLimiter: RequestHandl
     }
   });
 
-  router.post("/ai/ask", isLoggedIn, ...aiLimits, async (req, res) => {
+  router.post("/ai/ask", isLoggedIn, ...aiLimits, freeAllowance(), async (req, res) => {
     const parsed = AiAskSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).send({ message: firstIssue(parsed.error) });
     const { roomId, question, board, kind } = parsed.data;

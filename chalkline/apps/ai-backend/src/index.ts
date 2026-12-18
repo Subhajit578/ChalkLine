@@ -13,6 +13,7 @@ import { chatRoutes } from "./chat";
 import { describeRoutes } from "./describe";
 import { atOnce } from "./atOnce";
 import { searchRoutes } from "./search/routes";
+import { freeRoutes } from "./house";
 
 /**
  * ChalkLine AI: every route that calls a model, the AI keys, and search across boards.
@@ -75,6 +76,7 @@ app.get("/health", (_req, res) => {
 });
 
 app.use(aiKeyRoutes([aiKeyLimiter, aiKeyAddressLimiter]));
+app.use(freeRoutes());
 app.use(aiRoutes(aiLimits));
 app.use(imageRoutes(aiLimits));
 app.use(chatRoutes(aiLimits, chatLimiter));

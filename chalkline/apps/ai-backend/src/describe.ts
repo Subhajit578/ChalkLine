@@ -4,6 +4,7 @@ import { createLimiter } from "@repo/backend-common/resilience";
 import { prismaClient } from "@repo/db-package/client";
 import { MAX_IMAGE_BYTES, type BoardDigest } from "@repo/common/types";
 import { canSee, markKeyUsed, resolveModel } from "./keys";
+import { FREE_KEY_ID } from "./house";
 import { createLLM, type LLM } from "./llm";
 import { DESCRIBE_SYSTEM, DESCRIPTION_WORDS } from "./prompts";
 import type { Provider } from "./providers";
@@ -100,7 +101,8 @@ export function queueDescribe(hash: string, userId: string): void {
   once(hash, () =>
     background.run(async () => {
       const target = await resolveModel(userId).catch(() => null);
-      if (!target || !canSee(target.provider, target.model)) return null;
+      // free AI keeps its few picture requests for what someone asks for, not background describing
+      if (!target || target.keyId === FREE_KEY_ID || !canSee(target.provider, target.model)) return null;
       const description = await describeImage(hash, createLLM(target), target.provider);
       await markKeyUsed(target.keyId);
       return description;
@@ -130,7 +132,7 @@ export async function boardDescriptions(board: BoardDigest, userId: string): Pro
     const missing = hashes.filter((h) => stored.has(h) && !stored.get(h)).slice(0, READ_DESCRIBE);
     if (!missing.length) return found;
     const target = await resolveModel(userId);
-    if (!canSee(target.provider, target.model)) return found;
+    if (target.keyId === FREE_KEY_ID || !canSee(target.provider, target.model)) return found;
     const llm = createLLM(target);
     const work = Promise.allSettled(
       missing.map((hash) => once(hash, () => describeImage(hash, llm, target.provider)).then((text) => void (text && found.set(hash, text)))),

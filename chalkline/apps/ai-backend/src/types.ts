@@ -44,7 +44,8 @@ export type StreamEvent = { event?: string; data: string };
 /** What one event adds to a streamed answer. `failed`: the provider reported an error partway. */
 export type Delta = { text?: string; done?: boolean; truncated?: boolean; failed?: boolean; usage?: Partial<Usage> };
 
-export type AdapterConfig = { apiKey: string; model: string; baseUrl?: string | null };
+/** `extra`: fields added to an OpenAI-style request body, such as a free model's reasoning effort. */
+export type AdapterConfig = { apiKey: string; model: string; baseUrl?: string | null; extra?: Record<string, unknown> };
 export type HttpRequest = { url: string; method?: "GET" | "POST"; headers: Record<string, string>; body?: unknown };
 
 /** One provider's dialect: our request → its HTTP request, its reply → our Generation. */
